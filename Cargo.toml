@@ -1,0 +1,15 @@
+[package]
+name = "gitlab_timetracker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.98"
+clap = { version = "4.5.38", features = ["derive", "wrap_help", "env"] }
+colored = "3.0.0"
+csv = "1.3.1"
+dotenvy = "0.15.7"
+graphql_client = "0.14.0"
+reqwest = { version = "0.12.15", features = ["json"] }
+serde = { version = "1.0.219", features = ["derive"] }
+tokio = { version = "1.45.1", features = ["macros", "rt-multi-thread"] }

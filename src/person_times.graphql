@@ -1,0 +1,29 @@
+query TimeSpent($username: String, $projectId: ProjectID!, $after: String){
+  timelogs(username: $username, projectId: $projectId, first: 100, after: $after) { 
+      nodes {
+        issue {
+          iid
+          title
+          timeEstimate
+          totalTimeSpent
+          author {
+          username
+          }
+          assignees {
+              count
+              nodes {
+                  username
+              }
+          }
+        }
+
+        user { username }
+        timeSpent
+    }
+
+    pageInfo {
+      endCursor
+      hasNextPage
+    }
+  }
+}
