@@ -29,6 +29,18 @@ type ProjectID = String;
 )]
 struct TimeSpent;
 
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+pub struct ProjectEither {
+    /// (faster) The numerical project ID, for example '2366'
+    #[arg(short = 'i', long, env)]
+    project_id: Option<String>,
+
+    /// (slower) The project path as it appears in the project URL, for example "an-organisation/the-project"
+    #[arg(short, long, env)]
+    project_path: Option<String>,
+}
+
 /// Gitlab issue time tracking statistics helper using GraphQL
 #[derive(Parser, Debug)]
 #[command(author, version, about)]
@@ -45,15 +57,14 @@ struct Args {
     )]
     gql_url: String,
 
-    /// The project path as it appears in the project URL, for example "an-organisation/the-project"
-    #[arg(short, long, env)]
-    project_path: String,
+    #[clap(flatten)]
+    project: ProjectEither,
 
     /// Only show booked times for the given username
     #[arg(short, long)]
     username: Option<String>,
 
-    /// Combine multiple time bookings from one person for the same issue into one time
+    /// Merge multiple time bookings from one person for the same issue into one time
     #[arg(short, long)]
     deduplicate: bool,
 
@@ -63,11 +74,15 @@ struct Args {
 
     /// Filter by issue tag
     #[arg(short, long)]
-    tag: Vec<String>,
+    tags: Vec<String>,
 
     /// Filter by issue milestone
     #[arg(short, long)]
     milestone: Option<String>,
+
+    /// When multiple tags are passed, use logical OR instead of AND{n}(any tag must be present instead of all)
+    #[arg(long)]
+    tags_any: bool,
 }
 
 #[tokio::main]
@@ -75,7 +90,12 @@ async fn main() -> Result<()> {
     dotenv().ok();
     let args = Args::parse();
     let client = build_client(args.token.as_deref());
-    let project_id = get_project_id(&client, &args.gql_url, args.project_path).await?;
+
+    let project_id = match args.project.project_id {
+        Some(project_id) => format!("gid://gitlab/Project/{}", project_id),
+        None => get_project_id(&client, &args.gql_url, args.project.project_path.unwrap()).await?,
+    };
+
     let username = args.username;
 
     let mut times = match args.deduplicate {
@@ -84,9 +104,10 @@ async fn main() -> Result<()> {
             get_times_person(&client, &args.gql_url, project_id, username.as_ref()).await?,
         ),
     };
-    filter_times(&mut times, args.tag, args.milestone);
+
+    filter_times(&mut times, args.tags, args.milestone, args.tags_any);
     sort_times(&mut times);
-    print_times(&times, username.as_ref());
+    print_times(&times);
 
     if let Some(csv_path) = args.export {
         write_csv(&csv_path, &times)?
@@ -99,15 +120,24 @@ fn write_csv(csv_path: &str, times: &[TimeSpentTimelogsNodes]) -> Result<()> {
     let file = File::create(csv_path)?;
     let mut wtr = Writer::from_writer(file);
 
-    wtr.write_record(["Issue", "User", "Stunden", "Issuetitel"])?;
+    wtr.write_record(["User", "Issue", "Titel", "Stunden", "KEIN Assignee"])?;
 
     for time in times {
         if let Some(issue) = &time.issue {
+            let username = &time.user.username;
+            let assignees = get_assignees(issue);
+
+            let isnt_assignee = assignees.is_none()
+                || !assignees
+                    .as_ref()
+                    .is_some_and(|asg| asg.iter().any(|s| s == username));
+
             wtr.write_record(&[
-                issue.iid.to_string(),
                 time.user.username.to_string(),
-                format!("{:.2?}", time.time_spent as f64 / 3600.0),
+                issue.iid.to_string(),
                 issue.title.to_string(),
+                format!("{:.2?}", time.time_spent as f64 / 3600.0),
+                (if isnt_assignee { "X" } else { "" }).to_string(),
             ])?;
         }
     }
@@ -115,28 +145,59 @@ fn write_csv(csv_path: &str, times: &[TimeSpentTimelogsNodes]) -> Result<()> {
     Ok(())
 }
 
+fn get_assignees(issue: &time_spent::TimeSpentTimelogsNodesIssue) -> Option<Vec<String>> {
+    issue
+        .assignees
+        .as_ref()
+        .and_then(|ass| ass.nodes.as_ref())
+        .map(|nodes| {
+            nodes
+                .iter()
+                .flatten()
+                .map(|node| node.username.clone())
+                .collect::<Vec<String>>()
+        })
+}
+
 fn filter_times(
     times: &mut Vec<TimeSpentTimelogsNodes>,
-    tag: Vec<String>,
+    tags: Vec<String>,
     milestone: Option<String>,
+    tags_any: bool,
 ) {
     times.retain(|entry| {
-        let tag_match = match &tag.is_empty() {
+        let tags_match = match tags.is_empty() {
             true => true,
-            false => entry
-                .issue
-                .as_ref()
-                .and_then(|issue| {
-                    issue.labels.as_ref().and_then(|labels| {
-                        labels.nodes.as_ref().map(|nodes| {
-                            nodes
-                                .iter()
-                                .flatten()
-                                .any(|label| tag.contains(&label.title))
+            false => match tags_any {
+                true => entry
+                    .issue
+                    .as_ref()
+                    .and_then(|issue| {
+                        issue.labels.as_ref().and_then(|labels| {
+                            labels.nodes.as_ref().map(|nodes| {
+                                nodes
+                                    .iter()
+                                    .flatten()
+                                    .any(|label| tags.contains(&label.title))
+                            })
                         })
                     })
-                })
-                .unwrap_or(false),
+                    .unwrap_or(false),
+                false => entry
+                    .issue
+                    .as_ref()
+                    .and_then(|issue| {
+                        issue.labels.as_ref().and_then(|labels| {
+                            labels.nodes.as_ref().map(|nodes| {
+                                let label_titles: Vec<&str> =
+                                    nodes.iter().flatten().map(|l| l.title.as_str()).collect();
+                                tags.iter()
+                                    .all(|required| label_titles.contains(&required.as_str()))
+                            })
+                        })
+                    })
+                    .unwrap_or(false),
+            },
         };
 
         let milestone_match = match &milestone {
@@ -148,42 +209,9 @@ fn filter_times(
                 .unwrap_or(false),
         };
 
-        tag_match && milestone_match
+        tags_match && milestone_match
     });
 }
-
-// fn filter_times(
-//     times: &mut Vec<TimeSpentTimelogsNodes>,
-//     tag: Option<String>,
-//     milestone: Option<String>,
-// ) {
-//     filter_times_tag(times, tag);
-//     filter_times_milestone(times, milestone);
-// }
-
-// fn filter_times_tag(times: &mut Vec<TimeSpentTimelogsNodes>, tag: Option<String>) {
-//     if let Some(tag) = tag {
-//         times.retain(|entry| {
-//             entry
-//                 .issue
-//                 .as_ref()
-//                 .and_then(|issue| {
-//                     issue
-//                         .labels
-//                         .as_ref()
-//                         .and_then(|labels| labels.nodes.as_ref())
-//                         .map(|nodes| nodes.iter().flatten().any(|label| label.title == tag))
-//                 })
-//                 .unwrap_or(false)
-//         });
-//     }
-// }
-
-// fn filter_times_milestone(
-//     times: &mut Vec<TimeSpentTimelogsNodes>,
-//     milestone: Option<String>,
-// ) {
-// }
 
 fn sort_times(times: &mut [TimeSpentTimelogsNodes]) {
     times.sort_by_key(|t| {
@@ -218,7 +246,7 @@ fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes
     map.into_values().collect()
 }
 
-fn print_times(times: &[TimeSpentTimelogsNodes], username: Option<&String>) {
+fn print_times(times: &[TimeSpentTimelogsNodes]) {
     let mut total_secs = 0;
     let mut orphaned_bookings: Vec<(String, i64)> = Vec::new();
 
@@ -233,23 +261,13 @@ fn print_times(times: &[TimeSpentTimelogsNodes], username: Option<&String>) {
 
         total_secs += time.time_spent;
 
-        let assignees = issue
-            .assignees
-            .as_ref()
-            .and_then(|ass| ass.nodes.as_ref())
-            .map(|nodes| {
-                nodes
-                    .iter()
-                    .flatten()
-                    .map(|node| node.username.clone())
-                    .collect::<Vec<String>>()
-            });
-
         println!(
             "\n{} spent {} on",
             time.user.username,
             secs_to_h_min(time.time_spent)
         );
+
+        let assignees = get_assignees(issue);
 
         let assignee_text = match assignees {
             Some(ref asg) if !asg.is_empty() => asg.join(", ").green(),
@@ -267,17 +285,17 @@ fn print_times(times: &[TimeSpentTimelogsNodes], username: Option<&String>) {
             assignee_text
         );
 
-        if let Some(username) = username {
-            if assignees.is_none()
-                || !assignees
-                    .as_ref()
-                    .is_some_and(|asg| asg.iter().any(|s| s == username))
-            {
-                println!(
-                    "{}",
-                    format!("  {} hat Zeit gebucht, ist aber kein Assignee", username).red()
-                );
-            }
+        let username = &time.user.username;
+
+        if assignees.is_none()
+            || !assignees
+                .as_ref()
+                .is_some_and(|asg| asg.iter().any(|s| s == username))
+        {
+            println!(
+                "{}",
+                format!("  {} hat Zeit gebucht, ist aber kein Assignee", username).red()
+            );
         }
     }
 
