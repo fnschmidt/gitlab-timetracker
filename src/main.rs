@@ -34,7 +34,7 @@ struct TimeSpent;
 #[command(author, version, about)]
 struct Args {
     /// The access token for the Gitlab instance
-    #[arg(short, long, env)]
+    #[arg(long, env)]
     token: Option<String>,
     /// The Gitlab instance GraphQL URL
     #[arg(
@@ -46,7 +46,7 @@ struct Args {
     gql_url: String,
 
     /// The project path as it appears in the project URL, for example "an-organisation/the-project"
-    #[arg(long, env)]
+    #[arg(short, long, env)]
     project_path: String,
 
     /// Only show booked times for the given username
@@ -60,6 +60,14 @@ struct Args {
     /// Export data to basic CSV (respects other options)
     #[arg(short, long, id = "file.csv")]
     export: Option<String>,
+
+    /// Filter by issue tag
+    #[arg(short, long)]
+    tag: Vec<String>,
+
+    /// Filter by issue milestone
+    #[arg(short, long)]
+    milestone: Option<String>,
 }
 
 #[tokio::main]
@@ -76,7 +84,7 @@ async fn main() -> Result<()> {
             get_times_person(&client, &args.gql_url, project_id, username.as_ref()).await?,
         ),
     };
-
+    filter_times(&mut times, args.tag, args.milestone);
     sort_times(&mut times);
     print_times(&times, username.as_ref());
 
@@ -107,6 +115,76 @@ fn write_csv(csv_path: &str, times: &[TimeSpentTimelogsNodes]) -> Result<()> {
     Ok(())
 }
 
+fn filter_times(
+    times: &mut Vec<TimeSpentTimelogsNodes>,
+    tag: Vec<String>,
+    milestone: Option<String>,
+) {
+    times.retain(|entry| {
+        let tag_match = match &tag.is_empty() {
+            true => true,
+            false => entry
+                .issue
+                .as_ref()
+                .and_then(|issue| {
+                    issue.labels.as_ref().and_then(|labels| {
+                        labels.nodes.as_ref().map(|nodes| {
+                            nodes
+                                .iter()
+                                .flatten()
+                                .any(|label| tag.contains(&label.title))
+                        })
+                    })
+                })
+                .unwrap_or(false),
+        };
+
+        let milestone_match = match &milestone {
+            None => true,
+            Some(ms) => entry
+                .issue
+                .as_ref()
+                .and_then(|issue| issue.milestone.as_ref().map(|m| m.title == *ms))
+                .unwrap_or(false),
+        };
+
+        tag_match && milestone_match
+    });
+}
+
+// fn filter_times(
+//     times: &mut Vec<TimeSpentTimelogsNodes>,
+//     tag: Option<String>,
+//     milestone: Option<String>,
+// ) {
+//     filter_times_tag(times, tag);
+//     filter_times_milestone(times, milestone);
+// }
+
+// fn filter_times_tag(times: &mut Vec<TimeSpentTimelogsNodes>, tag: Option<String>) {
+//     if let Some(tag) = tag {
+//         times.retain(|entry| {
+//             entry
+//                 .issue
+//                 .as_ref()
+//                 .and_then(|issue| {
+//                     issue
+//                         .labels
+//                         .as_ref()
+//                         .and_then(|labels| labels.nodes.as_ref())
+//                         .map(|nodes| nodes.iter().flatten().any(|label| label.title == tag))
+//                 })
+//                 .unwrap_or(false)
+//         });
+//     }
+// }
+
+// fn filter_times_milestone(
+//     times: &mut Vec<TimeSpentTimelogsNodes>,
+//     milestone: Option<String>,
+// ) {
+// }
+
 fn sort_times(times: &mut [TimeSpentTimelogsNodes]) {
     times.sort_by_key(|t| {
         let issue_num = t
@@ -115,7 +193,7 @@ fn sort_times(times: &mut [TimeSpentTimelogsNodes]) {
             .and_then(|issue| issue.iid.parse::<i32>().ok())
             .unwrap_or_default();
 
-        (issue_num, t.user.username.clone())
+        (t.user.username.clone(), issue_num)
     });
 }
 
@@ -123,24 +201,25 @@ fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes
     let mut map: BTreeMap<(String, String), TimeSpentTimelogsNodes> = BTreeMap::new();
 
     for entry in times {
-        dbg!(entry.time_spent);
-        if let Some(issue) = &entry.issue {
-            // stellar
-            let key = (issue.iid.clone(), entry.user.username.clone());
+        let issue_id_str = entry
+            .issue
+            .as_ref()
+            .map(|issue| issue.iid.as_str())
+            .unwrap_or("?")
+            .to_string();
+        // stellar
+        let key = (issue_id_str, entry.user.username.clone());
 
-            map.entry(key)
-                .and_modify(|e| e.time_spent += entry.time_spent)
-                .or_insert(entry);
-        } else {
-            eprintln!("booking without issue: {:#?}", entry)
-        }
+        map.entry(key)
+            .and_modify(|e| e.time_spent += entry.time_spent)
+            .or_insert(entry);
     }
 
     map.into_values().collect()
 }
 
 fn print_times(times: &[TimeSpentTimelogsNodes], username: Option<&String>) {
-    let mut total_mins = 0;
+    let mut total_secs = 0;
     let mut orphaned_bookings: Vec<(String, i64)> = Vec::new();
 
     for time in times {
@@ -152,7 +231,7 @@ fn print_times(times: &[TimeSpentTimelogsNodes], username: Option<&String>) {
             }
         };
 
-        total_mins += time.time_spent;
+        total_secs += time.time_spent;
 
         let assignees = issue
             .assignees
@@ -208,15 +287,20 @@ fn print_times(times: &[TimeSpentTimelogsNodes], username: Option<&String>) {
             "\n ⚠️  The following time entries are orphaned and dont have a related issue:"
                 .yellow()
         );
-        for booking in orphaned_bookings {
-            eprintln!("{} - {}", booking.0, secs_to_h_min(booking.1))
+        for booking in &orphaned_bookings {
+            eprintln!("  {} - {}", booking.0, secs_to_h_min(booking.1))
         }
     }
 
     println!(
-        "\nTotal time: {}min ({})",
-        total_mins / 60,
-        secs_to_h_min(total_mins)
+        "\n\nTotal time: {}min ({}){}",
+        total_secs / 60,
+        secs_to_h_min(total_secs),
+        if !orphaned_bookings.is_empty() {
+            " (⚠️ without orphans)"
+        } else {
+            ""
+        }
     );
 }
 

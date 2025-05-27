@@ -2,6 +2,15 @@ query TimeSpent($username: String, $projectId: ProjectID!, $after: String){
   timelogs(username: $username, projectId: $projectId, first: 100, after: $after) { 
       nodes {
         issue {
+          labels {
+            nodes {
+              title
+            }
+          }
+          milestone {
+            title
+          }
+          
           iid
           title
           timeEstimate
