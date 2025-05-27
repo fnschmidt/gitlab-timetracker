@@ -30,9 +30,9 @@ Gitlab issue time tracking statistics helper using GraphQL
 Usage: gitlab_timetracker [OPTIONS] <--project-id <PROJECT_ID>|--project-path <PROJECT_PATH>>
 
 Options:
-      --token <TOKEN>                The access token for the Gitlab instance [env: TOKEN=glpat-Sdyx-FcJ7j2YymYpNHaT]
+      --token <TOKEN>                The access token for the Gitlab instance [env: TOKEN=]
   -g, --gql-url <GQL_URL>            The Gitlab instance GraphQL URL [env: GQL_URL=] [default: https://gitlab.dit.htwk-leipzig.de/api/graphql]
-  -i, --project-id <PROJECT_ID>      (faster) The numerical project ID, for example '2366' [env: PROJECT_ID=2366]
+  -i, --project-id <PROJECT_ID>      (faster) The numerical project ID, for example '2366' [env: PROJECT_ID=]
   -p, --project-path <PROJECT_PATH>  (slower) The project path as it appears in the project URL, for example "an-organisation/the-project" [env: PROJECT_PATH=]
   -u, --username <USERNAME>          Only show booked times for the given username
   -d, --deduplicate                  Merge multiple time bookings from one person for the same issue into one time
