@@ -23,6 +23,10 @@
 
  `./gitlab_timetracker --tags-any -t tag1 -t tag2`
 
+ * List times for issue #12
+
+ `./gitlab_timetracker -n 12`
+
 ## -h
 ```
 Gitlab issue time tracking statistics helper using GraphQL
