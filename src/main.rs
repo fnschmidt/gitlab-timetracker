@@ -50,7 +50,6 @@ struct Args {
     token: Option<String>,
     /// The Gitlab instance GraphQL URL
     #[arg(
-        short,
         long,
         env,
         default_value = "https://gitlab.dit.htwk-leipzig.de/api/graphql"
@@ -60,29 +59,33 @@ struct Args {
     #[clap(flatten)]
     project: ProjectEither,
 
-    /// Only show booked times for the given username
-    #[arg(short, long)]
-    username: Option<String>,
-
     /// Merge multiple time bookings from one person for the same issue into one time
-    #[arg(short, long)]
+    #[arg(short, long, help_heading = "Data Options")]
     deduplicate: bool,
 
     /// Export data to basic CSV (respects other options)
-    #[arg(short, long, id = "file.csv")]
+    #[arg(short, long, id = "file.csv", help_heading = "Data Options")]
     export: Option<String>,
 
+    /// Filter by user
+    #[arg(short, long, help_heading = "Filter Options")]
+    username: Option<String>,
+
     /// Filter by issue tag
-    #[arg(short, long)]
+    #[arg(short, long, help_heading = "Filter Options")]
     tags: Vec<String>,
 
+    /// When multiple tags are passed, use logical OR instead of AND (any tag must be present instead of all)
+    #[arg(long, help_heading = "Filter Options")]
+    tags_any: bool,
+
     /// Filter by issue milestone
-    #[arg(short, long)]
+    #[arg(short, long, help_heading = "Filter Options")]
     milestone: Option<String>,
 
-    /// When multiple tags are passed, use logical OR instead of AND{n}(any tag must be present instead of all)
-    #[arg(long)]
-    tags_any: bool,
+    /// Filter for a single issue [n]umber
+    #[arg(short = 'n', long, help_heading = "Filter Options")]
+    issue: Option<i32>,
 }
 
 #[tokio::main]
@@ -105,7 +108,13 @@ async fn main() -> Result<()> {
         ),
     };
 
-    filter_times(&mut times, args.tags, args.milestone, args.tags_any);
+    filter_times(
+        &mut times,
+        args.tags,
+        args.milestone,
+        args.tags_any,
+        args.issue,
+    );
     sort_times(&mut times);
     print_times(&times);
 
@@ -164,8 +173,19 @@ fn filter_times(
     tags: Vec<String>,
     milestone: Option<String>,
     tags_any: bool,
+    issue: Option<i32>,
 ) {
     times.retain(|entry| {
+        let issue_match = match issue {
+            None => true,
+            Some(issue) => entry
+                .issue
+                .as_ref()
+                .and_then(|issue| issue.iid.parse::<i32>().ok())
+                .map(|issue_num| issue_num == issue)
+                .unwrap_or(false),
+        };
+
         let tags_match = match tags.is_empty() {
             true => true,
             false => match tags_any {
@@ -209,7 +229,7 @@ fn filter_times(
                 .unwrap_or(false),
         };
 
-        tags_match && milestone_match
+        issue_match && tags_match && milestone_match
     });
 }
 

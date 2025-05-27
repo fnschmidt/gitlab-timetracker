@@ -34,13 +34,17 @@ Options:
   -g, --gql-url <GQL_URL>            The Gitlab instance GraphQL URL [env: GQL_URL=] [default: https://gitlab.dit.htwk-leipzig.de/api/graphql]
   -i, --project-id <PROJECT_ID>      (faster) The numerical project ID, for example '2366' [env: PROJECT_ID=]
   -p, --project-path <PROJECT_PATH>  (slower) The project path as it appears in the project URL, for example "an-organisation/the-project" [env: PROJECT_PATH=]
-  -u, --username <USERNAME>          Only show booked times for the given username
-  -d, --deduplicate                  Merge multiple time bookings from one person for the same issue into one time
-  -e, --export <file.csv>            Export data to basic CSV (respects other options)
-  -t, --tags <TAGS>                  Filter by issue tag
-  -m, --milestone <MILESTONE>        Filter by issue milestone
-      --tags-any                     When multiple tags are passed, use logical OR instead of AND
-                                     (any tag must be present instead of all)
   -h, --help                         Print help
   -V, --version                      Print version
+
+Data Options:
+  -d, --deduplicate        Merge multiple time bookings from one person for the same issue into one time
+  -e, --export <file.csv>  Export data to basic CSV (respects other options)
+
+Filter Options:
+  -u, --username <USERNAME>    Filter by user
+  -t, --tags <TAGS>            Filter by issue tag
+      --tags-any               When multiple tags are passed, use logical OR instead of AND (any tag must be present instead of all)
+  -m, --milestone <MILESTONE>  Filter by issue milestone
+      --issue <ISSUE>          Filter for a single issue number
 ```
