@@ -275,12 +275,22 @@ fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes
 fn print_times(times: &[TimeSpentTimelogsNodes]) {
     let mut total_secs = 0;
     let mut orphaned_bookings: Vec<(String, i64)> = Vec::new();
+    // i'm not creating a struct for this
+    let mut mergerequest_bookings: Vec<(String, String, String, i64)> = Vec::new();
 
     for time in times {
         let issue = match &time.issue {
             Some(issue) => issue,
             None => {
-                orphaned_bookings.push((time.user.name.clone(), time.time_spent));
+                match time.merge_request.as_ref() {
+                    Some(mr) => mergerequest_bookings.push((
+                        time.user.name.clone(),
+                        mr.iid.clone(),
+                        mr.name.as_deref().unwrap_or("MR-Name fehlt?").to_string(),
+                        time.time_spent,
+                    )),
+                    None => orphaned_bookings.push((time.user.name.clone(), time.time_spent)),
+                }
                 continue;
             }
         };
@@ -337,14 +347,32 @@ fn print_times(times: &[TimeSpentTimelogsNodes]) {
         }
     }
 
+    if !mergerequest_bookings.is_empty() {
+        println!("{}", "\n ⚠️  Zeitbuchungen auf Merge Requests:".yellow());
+        for booking in &mergerequest_bookings {
+            // clean code
+            println!(
+                "  {}: !{}: {} - {}",
+                booking.0,
+                booking.1,
+                booking.2,
+                secs_to_h_min(booking.3)
+            )
+        }
+    }
+
     println!(
         "\n\nSumme: {}min ({}){}",
         total_secs / 60,
         secs_to_h_min(total_secs),
-        if !orphaned_bookings.is_empty() {
-            " (⚠️ ohne verwaisten Zeiten)"
-        } else {
-            ""
+        match (
+            orphaned_bookings.is_empty(),
+            mergerequest_bookings.is_empty()
+        ) {
+            (true, true) => "",
+            (true, false) => " (⚠️ ohne Merge Request-Zeiten)",
+            (false, true) => " (⚠️ ohne verwaisten Zeiten)",
+            (false, false) => " (⚠️ ohne verwaisten und MR-Zeiten)",
         }
     );
 }

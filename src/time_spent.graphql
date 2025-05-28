@@ -1,35 +1,46 @@
-query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $after: String){
-  timelogs(username: $username, projectId: $projectId, groupId: $groupId, first: 100, after: $after) { 
-      nodes {
-        issue {
-          labels {
-            nodes {
-              title
-            }
-          }
-          milestone {
+query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $after: String) {
+  timelogs(
+    username: $username
+    projectId: $projectId
+    groupId: $groupId
+    first: 100
+    after: $after
+  ) {
+    nodes {
+      mergeRequest {
+        name,
+        iid
+      }
+      issue {
+        labels {
+          nodes {
             title
           }
-          
-          iid
+        }
+        milestone {
           title
-          timeEstimate
-          totalTimeSpent
-          author {
+        }
+        iid
+        title
+        timeEstimate
+        totalTimeSpent
+        author {
           username
-          }
-          assignees {
-              count
-              nodes {
-                  username, name
-              }
+        }
+        assignees {
+          count
+          nodes {
+            username
+            name
           }
         }
-
-        user { username, name }
-        timeSpent
+      }
+      user {
+        username
+        name
+      }
+      timeSpent
     }
-
     pageInfo {
       endCursor
       hasNextPage
