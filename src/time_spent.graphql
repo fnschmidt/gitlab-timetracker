@@ -1,5 +1,5 @@
-query TimeSpent($username: String, $projectId: ProjectID!, $after: String){
-  timelogs(username: $username, projectId: $projectId, first: 100, after: $after) { 
+query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $after: String){
+  timelogs(username: $username, projectId: $projectId, groupId: $groupId, first: 100, after: $after) { 
       nodes {
         issue {
           labels {
@@ -21,12 +21,12 @@ query TimeSpent($username: String, $projectId: ProjectID!, $after: String){
           assignees {
               count
               nodes {
-                  username
+                  username, name
               }
           }
         }
 
-        user { username }
+        user { username, name }
         timeSpent
     }
 

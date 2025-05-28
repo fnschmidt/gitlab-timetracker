@@ -20,25 +20,26 @@ use time_spent::TimeSpentTimelogsNodes;
 struct ProjectSearch;
 
 type ProjectID = String;
+type GroupID = String;
 
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "schema.json",
-    query_path = "src/person_times.graphql",
+    query_path = "src/time_spent.graphql",
     response_derives = "Debug"
 )]
 struct TimeSpent;
 
 #[derive(Debug, clap::Args)]
 #[group(required = true, multiple = false)]
-pub struct ProjectEither {
-    /// (faster) The numerical project ID, for example '2366'
-    #[arg(short = 'i', long, env)]
+struct PathEither {
+    /// {either} The numerical project ID, for example '2366'
+    #[arg(short, long, env)]
     project_id: Option<String>,
 
-    /// (slower) The project path as it appears in the project URL, for example "an-organisation/the-project"
+    /// {either} The numerical group ID, for example '4586'
     #[arg(short, long, env)]
-    project_path: Option<String>,
+    group_id: Option<String>,
 }
 
 /// Gitlab issue time tracking statistics helper using GraphQL
@@ -57,7 +58,7 @@ struct Args {
     gql_url: String,
 
     #[clap(flatten)]
-    project: ProjectEither,
+    path: PathEither,
 
     /// Merge multiple time bookings from one person for the same issue into one time
     #[arg(short, long, help_heading = "Data Options")]
@@ -94,18 +95,24 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let client = build_client(args.token.as_deref());
 
-    let project_id = match args.project.project_id {
-        Some(project_id) => format!("gid://gitlab/Project/{}", project_id),
-        None => get_project_id(&client, &args.gql_url, args.project.project_path.unwrap()).await?,
+    let gitlab_path = PathEither {
+        project_id: args
+            .path
+            .project_id
+            .map(|pid| format!("gid://gitlab/Project/{}", pid)),
+        group_id: args
+            .path
+            .group_id
+            .map(|gid| format!("gid://gitlab/Group/{}", gid)),
     };
 
     let username = args.username;
 
     let mut times = match args.deduplicate {
-        false => get_times_person(&client, &args.gql_url, project_id, username.as_ref()).await?,
-        true => dedup_times(
-            get_times_person(&client, &args.gql_url, project_id, username.as_ref()).await?,
-        ),
+        false => get_times(&client, &args.gql_url, gitlab_path, username.as_ref()).await?,
+        true => {
+            dedup_times(get_times(&client, &args.gql_url, gitlab_path, username.as_ref()).await?)
+        }
     };
 
     filter_times(
@@ -129,20 +136,19 @@ fn write_csv(csv_path: &str, times: &[TimeSpentTimelogsNodes]) -> Result<()> {
     let file = File::create(csv_path)?;
     let mut wtr = Writer::from_writer(file);
 
-    wtr.write_record(["User", "Issue", "Titel", "Stunden", "KEIN Assignee"])?;
+    wtr.write_record(["Person", "Issue", "Titel", "Stunden", "KEIN Assignee"])?;
 
     for time in times {
         if let Some(issue) = &time.issue {
-            let username = &time.user.username;
             let assignees = get_assignees(issue);
 
             let isnt_assignee = assignees.is_none()
                 || !assignees
                     .as_ref()
-                    .is_some_and(|asg| asg.iter().any(|s| s == username));
+                    .is_some_and(|asg| asg.iter().any(|s| s == &time.user.name));
 
             wtr.write_record(&[
-                time.user.username.to_string(),
+                time.user.name.to_string(),
                 issue.iid.to_string(),
                 issue.title.to_string(),
                 format!("{:.2?}", time.time_spent as f64 / 3600.0),
@@ -163,7 +169,7 @@ fn get_assignees(issue: &time_spent::TimeSpentTimelogsNodesIssue) -> Option<Vec<
             nodes
                 .iter()
                 .flatten()
-                .map(|node| node.username.clone())
+                .map(|node| node.name.clone())
                 .collect::<Vec<String>>()
         })
 }
@@ -274,7 +280,7 @@ fn print_times(times: &[TimeSpentTimelogsNodes]) {
         let issue = match &time.issue {
             Some(issue) => issue,
             None => {
-                orphaned_bookings.push((time.user.username.clone(), time.time_spent));
+                orphaned_bookings.push((time.user.name.clone(), time.time_spent));
                 continue;
             }
         };
@@ -282,21 +288,21 @@ fn print_times(times: &[TimeSpentTimelogsNodes]) {
         total_secs += time.time_spent;
 
         println!(
-            "\n{} spent {} on",
-            time.user.username,
+            "\n{} hat {} gebucht auf",
+            time.user.name,
             secs_to_h_min(time.time_spent)
         );
 
         let assignees = get_assignees(issue);
 
         let assignee_text = match assignees {
-            Some(ref asg) if !asg.is_empty() => asg.join(", ").green(),
+            Some(ref asg) if !asg.is_empty() => asg.join(", ").blue(),
             _ => "keine".red(),
         }
         .bold();
 
         println!(
-            "  #{}: {:?} (Estimate: {}, Spent: {}, Author: {:#?}, Assignees: {})",
+            "  #{}: {:?} (Geschätzt: {}, Gebucht: {}, Issueautor: {:#?}, Assignees: {})",
             issue.iid,
             issue.title,
             secs_to_h_min(issue.time_estimate),
@@ -305,76 +311,48 @@ fn print_times(times: &[TimeSpentTimelogsNodes]) {
             assignee_text
         );
 
-        let username = &time.user.username;
-
         if assignees.is_none()
             || !assignees
                 .as_ref()
-                .is_some_and(|asg| asg.iter().any(|s| s == username))
+                .is_some_and(|asg| asg.iter().any(|s| s == &time.user.name))
         {
             println!(
                 "{}",
-                format!("  {} hat Zeit gebucht, ist aber kein Assignee", username).red()
+                format!(
+                    "  {} hat Zeit gebucht, ist aber kein Assignee",
+                    &time.user.name
+                )
+                .red()
             );
         }
     }
 
     if !orphaned_bookings.is_empty() {
-        eprintln!(
+        println!(
             "{}",
-            "\n ⚠️  The following time entries are orphaned and dont have a related issue:"
-                .yellow()
+            "\n ⚠️  (Verwaiste) Zeitbuchungen ohne verknüpftem Issue:".yellow()
         );
         for booking in &orphaned_bookings {
-            eprintln!("  {} - {}", booking.0, secs_to_h_min(booking.1))
+            println!("  {} - {}", booking.0, secs_to_h_min(booking.1))
         }
     }
 
     println!(
-        "\n\nTotal time: {}min ({}){}",
+        "\n\nSumme: {}min ({}){}",
         total_secs / 60,
         secs_to_h_min(total_secs),
         if !orphaned_bookings.is_empty() {
-            " (⚠️ without orphans)"
+            " (⚠️ ohne verwaisten Zeiten)"
         } else {
             ""
         }
     );
 }
 
-async fn get_project_id(client: &Client, gql_url: &str, project_path: String) -> Result<String> {
-    let ps_variables = project_search::Variables {
-        full_path: project_path,
-    };
-
-    let request_body = ProjectSearch::build_query(ps_variables);
-    let res = client
-        .post(gql_url)
-        .json(&request_body)
-        .send()
-        .await?
-        .error_for_status()?;
-
-    let response_body: Response<project_search::ResponseData> = res.json().await?;
-
-    match response_body
-        .data
-        .and_then(|data| data.projects)
-        .and_then(|projects| projects.nodes)
-        .as_ref()
-        .and_then(|nodes| nodes.first())
-        .and_then(|opt| opt.as_ref())
-        .map(|node| node.id.clone())
-    {
-        Some(project_id) => Ok(project_id),
-        None => Err(anyhow!("Project not found")),
-    }
-}
-
-async fn get_times_person(
+async fn get_times(
     client: &Client,
     gql_url: &str,
-    project_id: String,
+    path: PathEither,
     username: Option<&String>,
 ) -> Result<Vec<TimeSpentTimelogsNodes>> {
     let mut results = Vec::new();
@@ -385,7 +363,8 @@ async fn get_times_person(
     while has_next_page {
         let ts_variables = time_spent::Variables {
             username: username.cloned(),
-            project_id: project_id.clone(),
+            project_id: path.project_id.clone(),
+            group_id: path.group_id.clone(),
             after: after_cursor.clone(),
         };
 
@@ -413,7 +392,7 @@ async fn get_times_person(
             has_next_page = page_info.has_next_page;
             after_cursor = page_info.end_cursor;
         } else {
-            eprintln!("GraphQL error: {:?}", response_body.errors);
+            return Err(anyhow!("GraphQL error: {:?}", response_body.errors));
         }
     }
 
