@@ -122,37 +122,79 @@ async fn main() -> Result<()> {
         args.tags_any,
         args.issue,
     );
+
     sort_times(&mut times);
-    print_times(&times);
+    let timesum_per_user = get_timesume_per_user(&times);
+
+    print_times(&times, &timesum_per_user);
 
     if let Some(csv_path) = args.export {
-        write_csv(&csv_path, &times)?
+        write_csv(&csv_path, &times, &timesum_per_user)?
     }
 
     Ok(())
 }
 
-fn write_csv(csv_path: &str, times: &[TimeSpentTimelogsNodes]) -> Result<()> {
+fn get_timesume_per_user(times: &[TimeSpentTimelogsNodes]) -> BTreeMap<String, i64> {
+    let mut result = BTreeMap::new();
+
+    for time in times {
+        *result.entry(time.user.name.clone()).or_insert(0) += time.time_spent;
+    }
+
+    result
+}
+
+fn write_csv(
+    csv_path: &str,
+    times: &[TimeSpentTimelogsNodes],
+    timesums_per_user: &BTreeMap<String, i64>,
+) -> Result<()> {
     let file = File::create(csv_path)?;
     let mut wtr = Writer::from_writer(file);
 
-    wtr.write_record(["Person", "Issue", "Titel", "Stunden", "KEIN Assignee"])?;
+    wtr.write_record([
+        "Person",
+        "Issue",
+        "Titel",
+        "Ist KEIN Assignee",
+        "Stunden",
+        "Issue-Zeitschätzung",
+        "Issue-Stunden total",
+        "Summe Nutzerstunden",
+        "Anteil an Nutzerstunden (%)",
+    ])?;
 
     for time in times {
         if let Some(issue) = &time.issue {
             let assignees = get_assignees(issue);
 
-            let isnt_assignee = assignees.is_none()
-                || !assignees
-                    .as_ref()
-                    .is_some_and(|asg| asg.iter().any(|s| s == &time.user.name));
+            let is_assignee = assignees
+                .map(|asg| asg.iter().any(|s| s == &time.user.name))
+                .unwrap_or(false);
 
             wtr.write_record(&[
                 time.user.name.to_string(),
                 issue.iid.to_string(),
                 issue.title.to_string(),
-                format!("{:.2?}", time.time_spent as f64 / 3600.0),
-                (if isnt_assignee { "X" } else { "" }).to_string(),
+                (if is_assignee { "" } else { "X" }).to_string(),
+                format!("{:.2}", time.time_spent as f64 / 3600.0),
+                format!("{:.2}", issue.time_estimate as f64 / 3600.0),
+                format!("{:.2}", issue.total_time_spent as f64 / 3600.0),
+                format!(
+                    "{:.2}",
+                    timesums_per_user
+                        .get(&time.user.name)
+                        .map(|sum| *sum as f64 / 3600.0)
+                        .unwrap_or(f64::NAN)
+                ),
+                format!(
+                    "{:.2}",
+                    timesums_per_user
+                        .get(&time.user.name)
+                        .map(|sum| time.time_spent as f64 / *sum as f64 * 100.0)
+                        .unwrap_or(f64::NAN)
+                ),
             ])?;
         }
     }
@@ -247,7 +289,7 @@ fn sort_times(times: &mut [TimeSpentTimelogsNodes]) {
             .and_then(|issue| issue.iid.parse::<i32>().ok())
             .unwrap_or_default();
 
-        (t.user.username.clone(), issue_num)
+        (t.user.name.clone(), issue_num)
     });
 }
 
@@ -262,7 +304,7 @@ fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes
             .unwrap_or("?")
             .to_string();
         // stellar
-        let key = (issue_id_str, entry.user.username.clone());
+        let key = (issue_id_str, entry.user.name.clone());
 
         map.entry(key)
             .and_modify(|e| e.time_spent += entry.time_spent)
@@ -272,7 +314,7 @@ fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes
     map.into_values().collect()
 }
 
-fn print_times(times: &[TimeSpentTimelogsNodes]) {
+fn print_times(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap<String, i64>) {
     let mut total_secs = 0;
     let mut orphaned_bookings: Vec<(String, i64)> = Vec::new();
     // i'm not creating a struct for this
@@ -298,9 +340,17 @@ fn print_times(times: &[TimeSpentTimelogsNodes]) {
         total_secs += time.time_spent;
 
         println!(
-            "\n{} hat {} gebucht auf",
-            time.user.name,
-            secs_to_h_min(time.time_spent)
+            "\n{} hat {} ({:.2}% von {:.2}h) gebucht auf",
+            time.user.name.green(),
+            secs_to_h_min(time.time_spent),
+            timesums_per_user
+                .get(&time.user.name)
+                .map(|sum| (time.time_spent as f64 / *sum as f64) * 100.0)
+                .unwrap_or(f64::NAN),
+            timesums_per_user
+                .get(&time.user.name)
+                .map(|sum| *sum as f64 / 3600.0)
+                .unwrap_or(f64::NAN)
         );
 
         let assignees = get_assignees(issue);
@@ -312,12 +362,12 @@ fn print_times(times: &[TimeSpentTimelogsNodes]) {
         .bold();
 
         println!(
-            "  #{}: {:?} (Geschätzt: {}, Gebucht: {}, Issueautor: {:#?}, Assignees: {})",
+            "  #{}: {:?} (Geschätzt: {}, Gebucht: {}, Issueautor: {}, Assignees: {})",
             issue.iid,
             issue.title,
             secs_to_h_min(issue.time_estimate),
             secs_to_h_min(issue.total_time_spent),
-            issue.author.username,
+            issue.author.name.bright_blue(),
             assignee_text
         );
 

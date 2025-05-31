@@ -25,18 +25,16 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
         timeEstimate
         totalTimeSpent
         author {
-          username
+          name
         }
         assignees {
           count
           nodes {
-            username
             name
           }
         }
       }
       user {
-        username
         name
       }
       timeSpent
