@@ -1,4 +1,5 @@
 use anyhow::{Result, anyhow};
+use chrono::{DateTime, Local, Utc};
 use clap::Parser;
 use colored::{ColoredString, Colorize};
 use csv::Writer;
@@ -21,6 +22,7 @@ struct ProjectSearch;
 
 type ProjectID = String;
 type GroupID = String;
+type Time = DateTime<Utc>;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -155,7 +157,9 @@ fn write_csv(
 
     wtr.write_record([
         "Person",
+        "Gitlab-ID",
         "Issue",
+        "Issue erstellt",
         "Titel",
         "Ist KEIN Assignee",
         "Stunden",
@@ -175,7 +179,9 @@ fn write_csv(
 
             wtr.write_record(&[
                 time.user.name.to_string(),
+                time.user.username.to_string(),
                 issue.iid.to_string(),
+                issue.created_at.with_timezone(&Local).to_rfc3339(),
                 issue.title.to_string(),
                 (if is_assignee { "" } else { "X" }).to_string(),
                 format!("{:.2}", time.time_spent as f64 / 3600.0),
@@ -283,13 +289,19 @@ fn filter_times(
 
 fn sort_times(times: &mut [TimeSpentTimelogsNodes]) {
     times.sort_by_key(|t| {
-        let issue_num = t
+        // let issue_num = t
+        //     .issue
+        //     .as_ref()
+        //     .and_then(|issue| issue.iid.parse::<i32>().ok())
+        //     .unwrap_or_default();
+
+        let iss_created_at = t
             .issue
             .as_ref()
-            .and_then(|issue| issue.iid.parse::<i32>().ok())
+            .map(|issue| issue.created_at)
             .unwrap_or_default();
 
-        (t.user.name.clone(), issue_num)
+        (t.user.name.clone(), iss_created_at)
     });
 }
 
@@ -340,8 +352,9 @@ fn print_times(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap<St
         total_secs += time.time_spent;
 
         println!(
-            "\n{} hat {} ({:.2}% von {:.2}h) gebucht auf",
+            "\n{} ({}) hat {} ({:.2}% von {:.2}h) gebucht auf",
             time.user.name.green(),
+            time.user.username,
             secs_to_h_min(time.time_spent),
             timesums_per_user
                 .get(&time.user.name)

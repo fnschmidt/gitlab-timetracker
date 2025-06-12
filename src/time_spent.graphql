@@ -12,6 +12,7 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
         iid
       }
       issue {
+        createdAt,
         labels {
           nodes {
             title
@@ -36,6 +37,7 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
       }
       user {
         name
+        username
       }
       timeSpent
     }
