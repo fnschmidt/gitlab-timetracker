@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use clap::Parser;
 use colored::{ColoredString, Colorize};
 use csv::Writer;
@@ -16,7 +16,8 @@ use time_spent::TimeSpentTimelogsNodes;
 #[graphql(
     schema_path = "schema.json",
     query_path = "src/project_search.graphql",
-    response_derives = "Debug"
+    response_derives = "Debug",
+    skip_serializing_none
 )]
 struct ProjectSearch;
 
@@ -28,7 +29,8 @@ type Time = DateTime<Utc>;
 #[graphql(
     schema_path = "schema.json",
     query_path = "src/time_spent.graphql",
-    response_derives = "Debug"
+    response_derives = "Debug",
+    skip_serializing_none
 )]
 struct TimeSpent;
 
@@ -74,7 +76,7 @@ struct Args {
     #[arg(short, long, help_heading = "Filter Options")]
     username: Option<String>,
 
-    /// Filter by issue tag
+    /// Filter by issue tag (will suppress Merge Request booking warning!)
     #[arg(short, long, help_heading = "Filter Options")]
     tags: Vec<String>,
 
@@ -82,13 +84,17 @@ struct Args {
     #[arg(long, help_heading = "Filter Options")]
     tags_any: bool,
 
-    /// Filter by issue milestone
+    /// Filter by issue milestone (will suppress Merge Request booking warning!)
     #[arg(short, long, help_heading = "Filter Options")]
     milestone: Option<String>,
 
     /// Filter for a single issue [n]umber
     #[arg(short = 'n', long, help_heading = "Filter Options")]
     issue: Option<i32>,
+
+    /// Only include issues created since this date/time (interpreted as local time){n}(will suppress Merge Request booking warning!)
+    #[arg(short, long, value_parser = parse_since, help_heading = "Filter Options")]
+    since: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[tokio::main]
@@ -123,10 +129,11 @@ async fn main() -> Result<()> {
         args.milestone,
         args.tags_any,
         args.issue,
+        args.since,
     );
 
     sort_times(&mut times);
-    let timesum_per_user = get_timesume_per_user(&times);
+    let timesum_per_user = get_timesum_per_user(&times);
 
     print_times(&times, &timesum_per_user);
 
@@ -137,7 +144,31 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn get_timesume_per_user(times: &[TimeSpentTimelogsNodes]) -> BTreeMap<String, i64> {
+fn parse_since(s: &str) -> Result<DateTime<Utc>, String> {
+    // Try parsing "YYYY-MM-DD HH:MM"
+    if let Ok(naive_dt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M") {
+        Ok(Local
+            .from_local_datetime(&naive_dt)
+            .single()
+            .ok_or("Ambiguous or invalid local time")?
+            .with_timezone(&Utc))
+    }
+    // Try parsing "YYYY-MM-DD"
+    else if let Ok(naive_date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        let naive_dt = naive_date
+            .and_hms_opt(6, 0, 0)
+            .ok_or("Invalid date, couldn't construct time")?;
+        Ok(Local
+            .from_local_datetime(&naive_dt)
+            .single()
+            .ok_or("Ambiguous or invalid local time")?
+            .with_timezone(&Utc))
+    } else {
+        Err("Expected format: 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM'".into())
+    }
+}
+
+fn get_timesum_per_user(times: &[TimeSpentTimelogsNodes]) -> BTreeMap<String, i64> {
     let mut result = BTreeMap::new();
 
     for time in times {
@@ -228,6 +259,7 @@ fn filter_times(
     milestone: Option<String>,
     tags_any: bool,
     issue: Option<i32>,
+    issues_since: Option<DateTime<Utc>>,
 ) {
     times.retain(|entry| {
         let issue_match = match issue {
@@ -283,7 +315,16 @@ fn filter_times(
                 .unwrap_or(false),
         };
 
-        issue_match && tags_match && milestone_match
+        let timestamp_match = match issues_since {
+            None => true,
+            Some(since) => entry
+                .issue
+                .as_ref()
+                .map(|issue| issue.created_at >= since)
+                .unwrap_or(false),
+        };
+
+        issue_match && tags_match && milestone_match && timestamp_match
     });
 }
 
@@ -375,9 +416,10 @@ fn print_times(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap<St
         .bold();
 
         println!(
-            "  #{}: {:?} (Geschätzt: {}, Gebucht: {}, Issueautor: {}, Assignees: {})",
+            "  #{}: {:?} [erstellt {}] (Geschätzt: {}, Gebucht: {}, Issueautor: {}, Assignees: {})",
             issue.iid,
             issue.title,
+            issue.created_at.with_timezone(&Local).format("%d.%m.%Y"),
             secs_to_h_min(issue.time_estimate),
             secs_to_h_min(issue.total_time_spent),
             issue.author.name.bright_blue(),
