@@ -1,0 +1,42 @@
+fragment IssueField on Issue {
+  createdAt
+  labels {
+    nodes {
+      title
+    }
+  }
+  milestone {
+    title
+  }
+  iid
+  title
+  timeEstimate
+}
+
+query GroupIssues($fullPath: ID!, $after: String) {
+  group(fullPath: $fullPath) {
+    issues(first: 100, after: $after) {
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+      nodes {
+        ...IssueField
+      }
+    }
+  }
+}
+
+query ProjectIssues($fullPath: ID!, $after: String) {
+  project(fullPath: $fullPath) {
+    issues(first: 100, after: $after) {
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+      nodes {
+        ...IssueField
+      }
+    }
+  }
+}

@@ -1,0 +1,241 @@
+use std::collections::BTreeSet;
+
+use anyhow::{Result, anyhow};
+use chrono::Local;
+use colored::Colorize;
+use graphql_client::{GraphQLQuery, Response};
+use reqwest::Client;
+use serde::Deserialize;
+
+use crate::Time;
+use crate::time_spent::TimeSpentTimelogsNodes;
+use crate::{PathEither, types::AsIssueFilter};
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "schema.json",
+    query_path = "src/issues.graphql",
+    response_derives = "Debug"
+)]
+pub struct GroupIssues;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "schema.json",
+    query_path = "src/issues.graphql",
+    response_derives = "Debug"
+)]
+pub struct ProjectIssues;
+
+pub fn compare_print_issues(times: &[TimeSpentTimelogsNodes], issues: &[AsIssueFilter]) {
+    let mut issues_with_times: BTreeSet<i32> = BTreeSet::new();
+
+    for time in times {
+        if let Some(id) = time
+            .issue
+            .as_ref()
+            .and_then(|issue| issue.iid.parse::<i32>().ok())
+        {
+            issues_with_times.insert(id);
+        }
+    }
+
+    let (issues_with_times, issues_without_times): (Vec<&AsIssueFilter>, Vec<&AsIssueFilter>) =
+        issues
+            .iter()
+            .partition(|issue| issues_with_times.contains(&issue.iid));
+
+    if !issues_with_times.is_empty() {
+        println!("{}", "Issues mit Zeitbuchung:".green().bold());
+
+        for w_time in &issues_with_times {
+            issue_printer(w_time, |s| s.green());
+        }
+    }
+    if !issues_with_times.is_empty() && !issues_without_times.is_empty() {
+        println!()
+    }
+    if !issues_without_times.is_empty() {
+        println!("{}", "Issues ohne Zeitbuchung:".red().bold());
+        for w_time in &issues_without_times {
+            issue_printer(w_time, |s| s.red())
+        }
+    }
+}
+
+fn issue_printer(issue: &AsIssueFilter, colorizer: impl Fn(&str) -> colored::ColoredString) {
+    print!(
+        "  {}",
+        colorizer(&format!("#{}: {:?}", issue.iid, issue.title).bold())
+    );
+    println!(
+        " [erstellt {}]",
+        issue
+            .created_at
+            .with_timezone(&Local)
+            .format("%d.%m.%Y %H:%M")
+    );
+}
+
+pub async fn get_issues(
+    client: &Client,
+    gql_url: &str,
+    fullpath: PathEither,
+) -> Result<Vec<AsIssueFilter>> {
+    let issues = if let Some(grp_path) = fullpath.group_id {
+        get_group_issues(client, gql_url, grp_path).await?
+    } else if let Some(proj_path) = fullpath.project_id {
+        get_project_issues(client, gql_url, proj_path).await?
+    } else {
+        unreachable!()
+    };
+
+    Ok(issues)
+}
+
+async fn get_group_issues(
+    client: &Client,
+    gql_url: &str,
+    grp_path: String,
+) -> Result<Vec<AsIssueFilter>> {
+    let mut issues = Vec::new();
+
+    let mut has_next_page = true;
+    let mut after_cursor: Option<String> = None;
+
+    while has_next_page {
+        let gi_variables = group_issues::Variables {
+            full_path: grp_path.clone(),
+            after: after_cursor.clone(),
+        };
+
+        let request_body = GroupIssues::build_query(gi_variables);
+        let response = client
+            .post(gql_url)
+            .json(&request_body)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Response<group_issues::ResponseData>>()
+            .await?;
+
+        if let Some(recv_issues) = response
+            .data
+            .and_then(|data| data.group)
+            .and_then(|grp| grp.issues)
+        {
+            has_next_page = recv_issues.page_info.has_next_page;
+            after_cursor = recv_issues.page_info.end_cursor;
+
+            if let Some(nodes) = recv_issues.nodes {
+                for as_filter in nodes.iter().flatten() {
+                    issues.push(as_filter.into())
+                }
+            }
+        } else {
+            return Err(anyhow!("GraphQL error: {:?}", response.errors));
+        }
+    }
+
+    Ok(issues)
+}
+
+async fn get_project_issues(
+    client: &Client,
+    gql_url: &str,
+    proj_path: String,
+) -> Result<Vec<AsIssueFilter>> {
+    let mut issues = Vec::new();
+
+    let mut has_next_page = true;
+    let mut after_cursor: Option<String> = None;
+
+    while has_next_page {
+        let gi_variables = project_issues::Variables {
+            full_path: proj_path.clone(),
+            after: after_cursor.clone(),
+        };
+
+        let request_body = ProjectIssues::build_query(gi_variables);
+        let response = client
+            .post(gql_url)
+            .json(&request_body)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Response<group_issues::ResponseData>>()
+            .await?;
+
+        if let Some(recv_issues) = response
+            .data
+            .and_then(|data| data.group)
+            .and_then(|grp| grp.issues)
+        {
+            has_next_page = recv_issues.page_info.has_next_page;
+            after_cursor = recv_issues.page_info.end_cursor;
+
+            if let Some(nodes) = recv_issues.nodes {
+                for as_filter in nodes.iter().flatten() {
+                    issues.push(as_filter.into())
+                }
+            }
+        } else {
+            return Err(anyhow!("GraphQL error: {:?}", response.errors));
+        }
+    }
+
+    Ok(issues)
+}
+
+pub async fn fullpath_from_either(
+    client: &Client,
+    gql_url: &str,
+    path: PathEither,
+) -> Result<PathEither> {
+    // marvellous
+    let v4_url = gql_url.replace("graphql", "v4/");
+
+    #[derive(Deserialize)]
+    struct ProjectPathExt {
+        path_with_namespace: String,
+    }
+
+    #[derive(Deserialize)]
+    struct GroupPathExt {
+        full_path: String,
+    }
+
+    let proj_path = match path.project_id {
+        Some(pid) => Some(
+            client
+                .get(format!("{}/projects/{}", v4_url, pid))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<ProjectPathExt>()
+                .await?
+                .path_with_namespace,
+        ),
+
+        None => None,
+    };
+
+    let group_path = match path.group_id {
+        Some(gid) => Some(
+            client
+                .get(format!("{}/groups/{}", v4_url, gid))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<GroupPathExt>()
+                .await?
+                .full_path,
+        ),
+        None => None,
+    };
+
+    Ok(PathEither {
+        project_id: proj_path,
+        group_id: group_path,
+    })
+}

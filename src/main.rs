@@ -12,14 +12,13 @@ use reqwest::{
 use std::{collections::BTreeMap, fs::File};
 use time_spent::TimeSpentTimelogsNodes;
 
-#[derive(GraphQLQuery)]
-#[graphql(
-    schema_path = "schema.json",
-    query_path = "src/project_search.graphql",
-    response_derives = "Debug",
-    skip_serializing_none
-)]
-struct ProjectSearch;
+use crate::{
+    issues::{compare_print_issues, fullpath_from_either, get_issues},
+    types::AsIssueFilter,
+};
+
+mod issues;
+mod types;
 
 type ProjectID = String;
 type GroupID = String;
@@ -29,8 +28,7 @@ type Time = DateTime<Utc>;
 #[graphql(
     schema_path = "schema.json",
     query_path = "src/time_spent.graphql",
-    response_derives = "Debug",
-    skip_serializing_none
+    response_derives = "Debug"
 )]
 struct TimeSpent;
 
@@ -95,6 +93,10 @@ struct Args {
     /// Only include issues created since this date/time (interpreted as local time){n}(will suppress Merge Request booking warning!)
     #[arg(short, long, value_parser = parse_since, help_heading = "Filter Options")]
     since: Option<chrono::DateTime<chrono::Utc>>,
+
+    /// List which issues have or don't have bookings (respects -t/-m)
+    #[arg(long, help_heading = "Other")]
+    issues: bool,
 }
 
 #[tokio::main]
@@ -107,38 +109,61 @@ async fn main() -> Result<()> {
         project_id: args
             .path
             .project_id
+            .as_ref()
             .map(|pid| format!("gid://gitlab/Project/{}", pid)),
         group_id: args
             .path
             .group_id
+            .as_ref()
             .map(|gid| format!("gid://gitlab/Group/{}", gid)),
     };
 
     let username = args.username;
 
     let mut times = match args.deduplicate {
-        false => get_times(&client, &args.gql_url, gitlab_path, username.as_ref()).await?,
+        false => get_times(&client, &args.gql_url, &gitlab_path, username.as_ref()).await?,
         true => {
-            dedup_times(get_times(&client, &args.gql_url, gitlab_path, username.as_ref()).await?)
+            dedup_times(get_times(&client, &args.gql_url, &gitlab_path, username.as_ref()).await?)
         }
     };
 
     filter_times(
         &mut times,
-        args.tags,
-        args.milestone,
+        &args.tags,
+        args.milestone.as_deref(),
         args.tags_any,
         args.issue,
         args.since,
     );
 
     sort_times(&mut times);
-    let timesum_per_user = get_timesum_per_user(&times);
 
-    print_times(&times, &timesum_per_user);
+    if args.issues {
+        let fullpath = fullpath_from_either(&client, &args.gql_url, args.path).await?;
+        let mut issues = get_issues(&client, &args.gql_url, fullpath).await?;
 
-    if let Some(csv_path) = args.export {
-        write_csv(&csv_path, &times, &timesum_per_user)?
+        issues.retain(|issue| {
+            issue_matches(
+                issue,
+                &args.tags,
+                args.milestone.as_deref(),
+                args.tags_any,
+                args.issue,
+                args.since,
+            )
+        });
+
+        issues.sort_by_key(|issue| issue.created_at);
+
+        compare_print_issues(&times, &issues);
+    } else {
+        let timesum_per_user = get_timesum_per_user(&times);
+
+        print_times(&times, &timesum_per_user);
+
+        if let Some(csv_path) = args.export {
+            write_csv(&csv_path, &times, &timesum_per_user)?
+        }
     }
 
     Ok(())
@@ -255,87 +280,65 @@ fn get_assignees(issue: &time_spent::TimeSpentTimelogsNodesIssue) -> Option<Vec<
 
 fn filter_times(
     times: &mut Vec<TimeSpentTimelogsNodes>,
-    tags: Vec<String>,
-    milestone: Option<String>,
+    tags: &[String],
+    milestone: Option<&str>,
     tags_any: bool,
-    issue: Option<i32>,
+    issue_number: Option<i32>,
     issues_since: Option<DateTime<Utc>>,
 ) {
-    times.retain(|entry| {
-        let issue_match = match issue {
-            None => true,
-            Some(issue) => entry
-                .issue
-                .as_ref()
-                .and_then(|issue| issue.iid.parse::<i32>().ok())
-                .map(|issue_num| issue_num == issue)
-                .unwrap_or(false),
-        };
-
-        let tags_match = match tags.is_empty() {
-            true => true,
-            false => match tags_any {
-                true => entry
-                    .issue
-                    .as_ref()
-                    .and_then(|issue| {
-                        issue.labels.as_ref().and_then(|labels| {
-                            labels.nodes.as_ref().map(|nodes| {
-                                nodes
-                                    .iter()
-                                    .flatten()
-                                    .any(|label| tags.contains(&label.title))
-                            })
-                        })
-                    })
-                    .unwrap_or(false),
-                false => entry
-                    .issue
-                    .as_ref()
-                    .and_then(|issue| {
-                        issue.labels.as_ref().and_then(|labels| {
-                            labels.nodes.as_ref().map(|nodes| {
-                                let label_titles: Vec<&str> =
-                                    nodes.iter().flatten().map(|l| l.title.as_str()).collect();
-                                tags.iter()
-                                    .all(|required| label_titles.contains(&required.as_str()))
-                            })
-                        })
-                    })
-                    .unwrap_or(false),
-            },
-        };
-
-        let milestone_match = match &milestone {
-            None => true,
-            Some(ms) => entry
-                .issue
-                .as_ref()
-                .and_then(|issue| issue.milestone.as_ref().map(|m| m.title == *ms))
-                .unwrap_or(false),
-        };
-
-        let timestamp_match = match issues_since {
-            None => true,
-            Some(since) => entry
-                .issue
-                .as_ref()
-                .map(|issue| issue.created_at >= since)
-                .unwrap_or(false),
-        };
-
-        issue_match && tags_match && milestone_match && timestamp_match
+    times.retain(|entry| match &entry.issue {
+        None => true, // keep any booking without issue, so that the merge request booking warning is always shown
+        Some(issue) => issue_matches(
+            &issue.into(),
+            tags,
+            milestone,
+            tags_any,
+            issue_number,
+            issues_since,
+        ),
     });
+}
+
+fn issue_matches(
+    issue: &AsIssueFilter,
+    tags: &[String],
+    milestone: Option<&str>,
+    tags_any: bool,
+    issue_number: Option<i32>,
+    issues_since: Option<DateTime<Utc>>,
+) -> bool {
+    let issue_match = match issue_number {
+        None => true,
+        Some(issue_number) => issue.iid == issue_number,
+    };
+
+    let tags_match = match tags.is_empty() {
+        true => true,
+        false => match tags_any {
+            true => tags.iter().any(|tag| issue.labels.contains(tag)),
+            false => tags.iter().all(|tag| issue.labels.contains(tag)),
+        },
+    };
+
+    let milestone_match = match milestone {
+        None => true,
+        Some(milestone) => issue
+            .milestone
+            .as_ref()
+            .map(|m| m == milestone)
+            .unwrap_or(false),
+    };
+
+    let timestamp_match = match issues_since {
+        None => true,
+        Some(issues_since) => issue.created_at >= issues_since,
+    };
+
+    issue_match && tags_match && milestone_match && timestamp_match
 }
 
 fn sort_times(times: &mut [TimeSpentTimelogsNodes]) {
     times.sort_by_key(|t| {
-        // let issue_num = t
-        //     .issue
-        //     .as_ref()
-        //     .and_then(|issue| issue.iid.parse::<i32>().ok())
-        //     .unwrap_or_default();
-
         let iss_created_at = t
             .issue
             .as_ref()
@@ -485,7 +488,7 @@ fn print_times(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap<St
 async fn get_times(
     client: &Client,
     gql_url: &str,
-    path: PathEither,
+    path: &PathEither,
     username: Option<&String>,
 ) -> Result<Vec<TimeSpentTimelogsNodes>> {
     let mut results = Vec::new();

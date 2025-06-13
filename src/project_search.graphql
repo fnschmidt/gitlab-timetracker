@@ -1,7 +1,0 @@
-query ProjectSearch($fullPath: String!) {
-  projects(fullPaths: [$fullPath]) {
-    nodes {
-      id
-    }
-  }
-}
