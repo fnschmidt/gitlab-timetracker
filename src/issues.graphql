@@ -1,4 +1,6 @@
 fragment IssueField on Issue {
+  state
+  webUrl
   createdAt
   labels {
     nodes {

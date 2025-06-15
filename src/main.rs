@@ -11,9 +11,12 @@ use reqwest::{
 };
 use std::{collections::BTreeMap, fs::File};
 use time_spent::TimeSpentTimelogsNodes;
+use tokio::join;
 
 use crate::{
-    issues::{compare_print_issues, fullpath_from_either, get_issues},
+    issues::{
+        compare_print_issues, fullpath_from_either, get_issues, issue_state_to_colored_string,
+    },
     types::AsIssueFilter,
 };
 
@@ -63,39 +66,43 @@ struct Args {
     path: PathEither,
 
     /// Merge multiple time bookings from one person for the same issue into one time
-    #[arg(short, long, help_heading = "Data Options")]
+    #[arg(short, long, env, help_heading = "Data Options")]
     deduplicate: bool,
 
     /// Export data to basic CSV (respects other options)
-    #[arg(short, long, id = "file.csv", help_heading = "Data Options")]
+    #[arg(short, long, env, id = "file.csv", help_heading = "Data Options")]
     export: Option<String>,
 
     /// Filter by user
-    #[arg(short, long, help_heading = "Filter Options")]
+    #[arg(short, long, env, help_heading = "Filter Options")]
     username: Option<String>,
 
-    /// Filter by issue tag (will suppress Merge Request booking warning!)
-    #[arg(short, long, help_heading = "Filter Options")]
+    /// Filter by issue tag
+    #[arg(short, long, env, help_heading = "Filter Options")]
     tags: Vec<String>,
 
     /// When multiple tags are passed, use logical OR instead of AND (any tag must be present instead of all)
-    #[arg(long, help_heading = "Filter Options")]
+    #[arg(long, env, help_heading = "Filter Options")]
     tags_any: bool,
 
-    /// Filter by issue milestone (will suppress Merge Request booking warning!)
-    #[arg(short, long, help_heading = "Filter Options")]
+    /// Filter by issue milestone
+    #[arg(short, long, env, help_heading = "Filter Options")]
     milestone: Option<String>,
 
     /// Filter for a single issue [n]umber
-    #[arg(short = 'n', long, help_heading = "Filter Options")]
+    #[arg(short = 'n', long, env, help_heading = "Filter Options")]
     issue: Option<i32>,
 
-    /// Only include issues created since this date/time (interpreted as local time){n}(will suppress Merge Request booking warning!)
-    #[arg(short, long, value_parser = parse_since, help_heading = "Filter Options")]
+    /// Only include issues created since this date/time (interpreted as local time)
+    #[arg(short, long, env, value_parser = parse_since, help_heading = "Filter Options")]
     since: Option<chrono::DateTime<chrono::Utc>>,
 
-    /// List which issues have or don't have bookings (respects -t/-m)
-    #[arg(long, help_heading = "Other")]
+    /// Show URL for each issue
+    #[arg(long, env, help_heading = "Other")]
+    show_url: bool,
+
+    /// List which issues have or don't have bookings (respects filter options)
+    #[arg(long, env, help_heading = "Other")]
     issues: bool,
 }
 
@@ -118,29 +125,16 @@ async fn main() -> Result<()> {
             .map(|gid| format!("gid://gitlab/Group/{}", gid)),
     };
 
-    let username = args.username;
-
-    let mut times = match args.deduplicate {
-        false => get_times(&client, &args.gql_url, &gitlab_path, username.as_ref()).await?,
-        true => {
-            dedup_times(get_times(&client, &args.gql_url, &gitlab_path, username.as_ref()).await?)
-        }
-    };
-
-    filter_times(
-        &mut times,
-        &args.tags,
-        args.milestone.as_deref(),
-        args.tags_any,
-        args.issue,
-        args.since,
-    );
-
-    sort_times(&mut times);
+    let times_fut = get_times(&client, &args.gql_url, &gitlab_path, args.username.as_ref());
 
     if args.issues {
-        let fullpath = fullpath_from_either(&client, &args.gql_url, args.path).await?;
-        let mut issues = get_issues(&client, &args.gql_url, fullpath).await?;
+        let issues_fut = async {
+            let fullpath = fullpath_from_either(&client, &args.gql_url, args.path).await?;
+            get_issues(&client, &args.gql_url, fullpath).await
+        };
+
+        let (times_res, issues_res) = join!(times_fut, issues_fut);
+        let (times, mut issues) = (times_res?, issues_res?);
 
         issues.retain(|issue| {
             issue_matches(
@@ -155,11 +149,23 @@ async fn main() -> Result<()> {
 
         issues.sort_by_key(|issue| issue.created_at);
 
-        compare_print_issues(&times, &issues);
+        compare_print_issues(&times, &issues, args.show_url);
     } else {
+        let mut times = times_fut.await?;
+
+        filter_times(
+            &mut times,
+            &args.tags,
+            args.milestone.as_deref(),
+            args.tags_any,
+            args.issue,
+            args.since,
+        );
+        times = dedup_times(times);
+        sort_times(&mut times);
         let timesum_per_user = get_timesum_per_user(&times);
 
-        print_times(&times, &timesum_per_user);
+        print_times(&times, &timesum_per_user, args.show_url);
 
         if let Some(csv_path) = args.export {
             write_csv(&csv_path, &times, &timesum_per_user)?
@@ -216,6 +222,7 @@ fn write_csv(
         "Gitlab-ID",
         "Issue",
         "Issue erstellt",
+        "Issuestatus",
         "Titel",
         "Ist KEIN Assignee",
         "Stunden",
@@ -238,6 +245,9 @@ fn write_csv(
                 time.user.username.to_string(),
                 issue.iid.to_string(),
                 issue.created_at.with_timezone(&Local).to_rfc3339(),
+                issue_state_to_colored_string(&issue.state)
+                    .escape_default()
+                    .to_string(),
                 issue.title.to_string(),
                 (if is_assignee { "" } else { "X" }).to_string(),
                 format!("{:.2}", time.time_spent as f64 / 3600.0),
@@ -370,7 +380,11 @@ fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes
     map.into_values().collect()
 }
 
-fn print_times(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap<String, i64>) {
+fn print_times(
+    times: &[TimeSpentTimelogsNodes],
+    timesums_per_user: &BTreeMap<String, i64>,
+    show_url: bool,
+) {
     let mut total_secs = 0;
     let mut orphaned_bookings: Vec<(String, i64)> = Vec::new();
     // i'm not creating a struct for this
@@ -418,16 +432,22 @@ fn print_times(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap<St
         }
         .bold();
 
+        let status = issue_state_to_colored_string(&issue.state);
+
         println!(
-            "  #{}: {:?} [erstellt {}] (Geschätzt: {}, Gebucht: {}, Issueautor: {}, Assignees: {})",
+            "  #{}: {:?} [erstellt {}, {}] (Geschätzt: {}, Gebucht: {}, Issueautor: {}, Assignees: {})",
             issue.iid,
             issue.title,
             issue.created_at.with_timezone(&Local).format("%d.%m.%Y"),
+            status,
             secs_to_h_min(issue.time_estimate),
             secs_to_h_min(issue.total_time_spent),
             issue.author.name.bright_blue(),
             assignee_text
         );
+        if show_url {
+            println!("  {}", issue.web_url);
+        };
 
         if assignees.is_none()
             || !assignees

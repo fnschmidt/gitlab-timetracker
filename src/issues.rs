@@ -2,13 +2,13 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow};
 use chrono::Local;
-use colored::Colorize;
+use colored::{ColoredString, Colorize};
 use graphql_client::{GraphQLQuery, Response};
 use reqwest::Client;
 use serde::Deserialize;
 
 use crate::Time;
-use crate::time_spent::TimeSpentTimelogsNodes;
+use crate::time_spent::{IssueState, TimeSpentTimelogsNodes};
 use crate::{PathEither, types::AsIssueFilter};
 
 #[derive(GraphQLQuery)]
@@ -27,7 +27,11 @@ pub struct GroupIssues;
 )]
 pub struct ProjectIssues;
 
-pub fn compare_print_issues(times: &[TimeSpentTimelogsNodes], issues: &[AsIssueFilter]) {
+pub fn compare_print_issues(
+    times: &[TimeSpentTimelogsNodes],
+    issues: &[AsIssueFilter],
+    show_url: bool,
+) {
     let mut issues_with_times: BTreeSet<i32> = BTreeSet::new();
 
     for time in times {
@@ -49,7 +53,7 @@ pub fn compare_print_issues(times: &[TimeSpentTimelogsNodes], issues: &[AsIssueF
         println!("{}", "Issues mit Zeitbuchung:".green().bold());
 
         for w_time in &issues_with_times {
-            issue_printer(w_time, |s| s.green());
+            issue_printer(w_time, |s| s.green(), show_url);
         }
     }
     if !issues_with_times.is_empty() && !issues_without_times.is_empty() {
@@ -58,23 +62,44 @@ pub fn compare_print_issues(times: &[TimeSpentTimelogsNodes], issues: &[AsIssueF
     if !issues_without_times.is_empty() {
         println!("{}", "Issues ohne Zeitbuchung:".red().bold());
         for w_time in &issues_without_times {
-            issue_printer(w_time, |s| s.red())
+            issue_printer(w_time, |s| s.red(), show_url)
         }
     }
 }
 
-fn issue_printer(issue: &AsIssueFilter, colorizer: impl Fn(&str) -> colored::ColoredString) {
+pub fn issue_state_to_colored_string(state: &IssueState) -> ColoredString {
+    match state {
+        crate::time_spent::IssueState::opened => "open".green(),
+        crate::time_spent::IssueState::closed => "closed".blue(),
+        crate::time_spent::IssueState::locked => "locked".into(),
+        crate::time_spent::IssueState::all => "all".into(),
+        crate::time_spent::IssueState::Other(s) => (&**s).red(),
+    }
+}
+
+fn issue_printer(
+    issue: &AsIssueFilter,
+    colorizer: impl Fn(&str) -> colored::ColoredString,
+    show_url: bool,
+) {
+    let status = issue_state_to_colored_string(&issue.state);
+
     print!(
         "  {}",
         colorizer(&format!("#{}: {:?}", issue.iid, issue.title).bold())
     );
     println!(
-        " [erstellt {}]",
+        " [erstellt {}, {}]",
         issue
             .created_at
             .with_timezone(&Local)
-            .format("%d.%m.%Y %H:%M")
+            .format("%d.%m.%Y %H:%M"),
+        status
     );
+
+    if show_url {
+        println!("    {}", issue.url)
+    }
 }
 
 pub async fn get_issues(

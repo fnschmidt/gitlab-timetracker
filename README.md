@@ -27,28 +27,41 @@
 
  `./gitlab_timetracker -n 12`
 
+ * List issues since may 30 '25 11:00
+
+ `./gitlab_timetracker --since 2025-05-30\ 11:00`
+
+ * List which issues have or dont have bookings
+
+ `./gitlab_timetracker --issues --since 2025-05-30 -u vorname.nachname`
+
 ## -h
 ```
 Gitlab issue time tracking statistics helper using GraphQL
 
-Usage: gitlab_timetracker [OPTIONS] <--project-id <PROJECT_ID>|--project-path <PROJECT_PATH>>
+Usage: gitlab_timetracker [OPTIONS] <--project-id <PROJECT_ID>|--group-id <GROUP_ID>>
 
 Options:
-      --token <TOKEN>                The access token for the Gitlab instance [env: TOKEN=]
-  -g, --gql-url <GQL_URL>            The Gitlab instance GraphQL URL [env: GQL_URL=] [default: https://gitlab.dit.htwk-leipzig.de/api/graphql]
-  -i, --project-id <PROJECT_ID>      (faster) The numerical project ID, for example '2366' [env: PROJECT_ID=]
-  -p, --project-path <PROJECT_PATH>  (slower) The project path as it appears in the project URL, for example "an-organisation/the-project" [env: PROJECT_PATH=]
-  -h, --help                         Print help
-  -V, --version                      Print version
+      --token <TOKEN>            The access token for the Gitlab instance [env: TOKEN=]
+      --gql-url <GQL_URL>        The Gitlab instance GraphQL URL [env: GQL_URL=] [default: https://gitlab.dit.htwk-leipzig.de/api/graphql]
+  -p, --project-id <PROJECT_ID>  {either} The numerical project ID, for example '2366' [env: PROJECT_ID=]
+  -g, --group-id <GROUP_ID>      {either} The numerical group ID, for example '4586' [env: GROUP_ID=]
+  -h, --help                     Print help
+  -V, --version                  Print version
 
 Data Options:
-  -d, --deduplicate        Merge multiple time bookings from one person for the same issue into one time
-  -e, --export <file.csv>  Export data to basic CSV (respects other options)
+  -d, --deduplicate        Merge multiple time bookings from one person for the same issue into one time [env: DEDUPLICATE=]
+  -e, --export <file.csv>  Export data to basic CSV (respects other options) [env: EXPORT=]
 
 Filter Options:
-  -u, --username <USERNAME>    Filter by user
-  -t, --tags <TAGS>            Filter by issue tag
-      --tags-any               When multiple tags are passed, use logical OR instead of AND (any tag must be present instead of all)
-  -m, --milestone <MILESTONE>  Filter by issue milestone
-      --issue <ISSUE>          Filter for a single issue number
+  -u, --username <USERNAME>    Filter by user [env: USERNAME=]
+  -t, --tags <TAGS>            Filter by issue tag [env: TAGS=]
+      --tags-any               When multiple tags are passed, use logical OR instead of AND (any tag must be present instead of all) [env: TAGS_ANY=]
+  -m, --milestone <MILESTONE>  Filter by issue milestone [env: MILESTONE=]
+  -n, --issue <ISSUE>          Filter for a single issue [n]umber [env: ISSUE=]
+  -s, --since <SINCE>          Only include issues created since this date/time (interpreted as local time) [env: SINCE=]
+
+Other:
+      --show-url  Show URL for each issue [env: SHOW_URL=]
+      --issues    List which issues have or don't have bookings (respects filter options) [env: ISSUES=]
 ```

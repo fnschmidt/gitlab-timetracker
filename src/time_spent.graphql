@@ -8,11 +8,13 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
   ) {
     nodes {
       mergeRequest {
-        name,
+        name
         iid
       }
       issue {
-        createdAt,
+        state
+        webUrl
+        createdAt
         labels {
           nodes {
             title
