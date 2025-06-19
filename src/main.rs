@@ -108,6 +108,11 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        std::env::remove_var("USERNAME");
+    }
+
     dotenv().ok();
     let args = Args::parse();
     let client = build_client(args.token.as_deref());
