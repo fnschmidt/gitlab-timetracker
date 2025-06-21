@@ -5,6 +5,7 @@ use colored::{ColoredString, Colorize};
 use csv::Writer;
 use dotenvy::dotenv;
 use graphql_client::{GraphQLQuery, Response};
+use itertools::Itertools;
 use reqwest::{
     Client,
     header::{self, HeaderMap, HeaderValue},
@@ -72,6 +73,10 @@ struct Args {
     /// Export data to basic CSV (respects other options)
     #[arg(short, long, env, id = "file.csv", help_heading = "Data Options")]
     export: Option<String>,
+
+    /// Print data as AsciiDoc table entries
+    #[arg(short, long, env, help_heading = "Data Options")]
+    adoc: bool,
 
     /// Filter by user
     #[arg(short, long, env, help_heading = "Filter Options")]
@@ -170,7 +175,11 @@ async fn main() -> Result<()> {
         sort_times(&mut times);
         let timesum_per_user = get_timesum_per_user(&times);
 
-        print_times(&times, &timesum_per_user, args.show_url);
+        if args.adoc {
+            print_adoc(&times, &timesum_per_user);
+        } else {
+            print_times(&times, &timesum_per_user, args.show_url);
+        }
 
         if let Some(csv_path) = args.export {
             write_csv(&csv_path, &times, &timesum_per_user)?
@@ -508,6 +517,52 @@ fn print_times(
             (false, false) => " (⚠️ ohne verwaisten und MR-Zeiten)",
         }
     );
+}
+
+fn print_adoc(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap<String, i64>) {
+    let chunked = times.iter().chunk_by(|t| &t.user.name);
+    let mut iter = chunked.into_iter().peekable();
+
+    while let Some((username, group)) = iter.next() {
+        println!(
+            "== {}\n\n- Zeitaufwand: {:.2}h ({})\n\n|===",
+            username,
+            timesums_per_user
+                .get(username)
+                .map(|sum| *sum as f64 / 3600.0)
+                .unwrap_or(f64::NAN),
+            timesums_per_user
+                .get(username)
+                .map(|sum| secs_to_h_min(*sum))
+                .unwrap_or_default()
+                .clear()
+        );
+
+        for time in group {
+            let issue = match &time.issue {
+                Some(issue) => issue,
+                None => {
+                    continue;
+                }
+            };
+
+            println!(
+                "| +{}+ | {}[#{}] | {:.2}%",
+                issue.title,
+                issue.web_url,
+                issue.iid,
+                timesums_per_user
+                    .get(&time.user.name)
+                    .map(|sum| (time.time_spent as f64 / *sum as f64) * 100.0)
+                    .unwrap_or(f64::NAN),
+            )
+        }
+        println!("|===");
+
+        if iter.peek().is_some() {
+            println!("\n");
+        }
+    }
 }
 
 async fn get_times(
