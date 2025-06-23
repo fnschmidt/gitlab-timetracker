@@ -580,6 +580,9 @@ async fn get_times(
     let mut has_next_page = true;
     let mut after_cursor: Option<String> = None;
 
+    let mut total_notes: Option<i64> = None;
+    let mut notes_fetched = 0;
+
     while has_next_page {
         let ts_variables = time_spent::Variables {
             username: username.cloned(),
@@ -600,9 +603,21 @@ async fn get_times(
         let response_body: Response<time_spent::ResponseData> = res.json().await?;
 
         if let Some(timelogs) = response_body.data.and_then(|data| data.timelogs) {
+            if total_notes.is_none() {
+                total_notes = Some(timelogs.count);
+            }
+
             if let Some(nodes) = timelogs.nodes {
+                notes_fetched += nodes.len() as i64;
                 for timelog in nodes.into_iter().flatten() {
                     results.push(timelog);
+                }
+
+                if notes_fetched != total_notes.unwrap() {
+                    eprint!(
+                        "\r\x1B[2KLade Zeitbuchungen... {}%",
+                        notes_fetched * 100 / total_notes.unwrap()
+                    );
                 }
             } else {
                 eprintln!("no nodes in timespent response")
@@ -615,6 +630,11 @@ async fn get_times(
             return Err(anyhow!("GraphQL error: {:?}", response_body.errors));
         }
     }
+
+    // got all data - clear line
+    eprint!("\r\x1B[2K");
+
+    assert!(total_notes.unwrap() == notes_fetched);
 
     Ok(results)
 }
