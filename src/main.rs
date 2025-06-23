@@ -163,6 +163,10 @@ async fn main() -> Result<()> {
     } else {
         let mut times = times_fut.await?;
 
+        if args.deduplicate {
+            times = dedup_times(times);
+        }
+
         filter_times(
             &mut times,
             &args.tags,
@@ -171,7 +175,7 @@ async fn main() -> Result<()> {
             args.issue,
             args.since,
         );
-        times = dedup_times(times);
+
         sort_times(&mut times);
         let timesum_per_user = get_timesum_per_user(&times);
 
