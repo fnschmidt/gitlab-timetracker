@@ -399,7 +399,7 @@ fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes
         let issue_id_str = entry
             .issue
             .as_ref()
-            .map(|issue| issue.iid.as_str())
+            .map(|issue| issue.web_url.as_str())
             .unwrap_or("?")
             .to_string();
         // stellar
