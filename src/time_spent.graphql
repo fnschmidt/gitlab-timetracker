@@ -6,6 +6,7 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
     first: 100
     after: $after
   ) {
+    count
     nodes {
       mergeRequest {
         name
@@ -42,6 +43,8 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
         username
       }
       timeSpent
+      spentAt
+      summary
     }
     pageInfo {
       endCursor

@@ -98,9 +98,13 @@ struct Args {
     #[arg(short = 'n', long, env, help_heading = "Filter Options")]
     issue: Option<i32>,
 
-    /// Only include issues created since this date/time (interpreted as local time)
+    /// Only include time bookings created since this date/time (interpreted as local time)
     #[arg(short, long, env, value_parser = parse_since, help_heading = "Filter Options")]
     since: Option<chrono::DateTime<chrono::Utc>>,
+
+    /// Only include issues created since this date/time (interpreted as local time)
+    #[arg(long, env, value_parser = parse_since, help_heading = "Filter Options")]
+    issues_since: Option<chrono::DateTime<chrono::Utc>>,
 
     /// Show URL for each issue
     #[arg(long, env, help_heading = "Other")]
@@ -153,7 +157,7 @@ async fn main() -> Result<()> {
                 args.milestone.as_deref(),
                 args.tags_any,
                 args.issue,
-                args.since,
+                args.issues_since,
             )
         });
 
@@ -173,6 +177,7 @@ async fn main() -> Result<()> {
             args.milestone.as_deref(),
             args.tags_any,
             args.issue,
+            args.issues_since,
             args.since,
         );
 
@@ -243,6 +248,7 @@ fn write_csv(
         "Issuestatus",
         "Titel",
         "Ist KEIN Assignee",
+        "Zeitbuchung-Kommentar",
         "Stunden",
         "Issue-Zeitschätzung",
         "Issue-Stunden total",
@@ -268,6 +274,10 @@ fn write_csv(
                     .to_string(),
                 issue.title.to_string(),
                 (if is_assignee { "" } else { "X" }).to_string(),
+                time.summary
+                    .as_ref()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
                 format!("{:.2}", time.time_spent as f64 / 3600.0),
                 format!("{:.2}", issue.time_estimate as f64 / 3600.0),
                 format!("{:.2}", issue.total_time_spent as f64 / 3600.0),
@@ -313,6 +323,7 @@ fn filter_times(
     tags_any: bool,
     issue_number: Option<i32>,
     issues_since: Option<DateTime<Utc>>,
+    bookings_since: Option<DateTime<Utc>>,
 ) {
     times.retain(|entry| match &entry.issue {
         None => true, // keep any booking without issue, so that the merge request booking warning is always shown
@@ -325,6 +336,10 @@ fn filter_times(
             issues_since,
         ),
     });
+
+    if let Some(booking_since) = bookings_since {
+        times.retain(|entry| entry.spent_at.unwrap_or_default() >= booking_since)
+    }
 }
 
 fn issue_matches(
@@ -409,6 +424,9 @@ fn print_times(
     let mut mergerequest_bookings: Vec<(String, String, String, i64)> = Vec::new();
 
     for time in times {
+        // println!("{:?}: {:?}", time.spent_at.unwrap(), time.summary);
+        // continue;
+
         let issue = match &time.issue {
             Some(issue) => issue,
             None => {
@@ -466,6 +484,13 @@ fn print_times(
         if show_url {
             println!("  {}", issue.web_url);
         };
+
+        // gitlab graphql pretends it returns Option<String> but its never None, just Some("")
+        if let Some(summary) = &time.summary {
+            if !summary.is_empty() {
+                println!(" '{}'", summary.green())
+            }
+        }
 
         if assignees.is_none()
             || !assignees
@@ -580,6 +605,9 @@ async fn get_times(
     let mut has_next_page = true;
     let mut after_cursor: Option<String> = None;
 
+    let mut total_notes: Option<i64> = None;
+    let mut notes_fetched = 0;
+
     while has_next_page {
         let ts_variables = time_spent::Variables {
             username: username.cloned(),
@@ -600,9 +628,21 @@ async fn get_times(
         let response_body: Response<time_spent::ResponseData> = res.json().await?;
 
         if let Some(timelogs) = response_body.data.and_then(|data| data.timelogs) {
+            if total_notes.is_none() {
+                total_notes = Some(timelogs.count);
+            }
+
             if let Some(nodes) = timelogs.nodes {
+                notes_fetched += nodes.len() as i64;
                 for timelog in nodes.into_iter().flatten() {
                     results.push(timelog);
+                }
+
+                if notes_fetched != total_notes.unwrap() {
+                    eprint!(
+                        "\r\x1B[2KLade Zeitbuchungen... {}%",
+                        notes_fetched * 100 / total_notes.unwrap()
+                    );
                 }
             } else {
                 eprintln!("no nodes in timespent response")
@@ -615,6 +655,11 @@ async fn get_times(
             return Err(anyhow!("GraphQL error: {:?}", response_body.errors));
         }
     }
+
+    // got all data - clear line
+    eprint!("\r\x1B[2K");
+
+    assert!(total_notes.unwrap() == notes_fetched);
 
     Ok(results)
 }
