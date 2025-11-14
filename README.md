@@ -5,13 +5,18 @@
  * Compile the thing
  * Add Gitlab Personal Access Token `TOKEN=` to .env (see example), or as actual env var, or as argument if you must
     * technically optional but not for HTWK Gitlab
- * Define `PROJECT_ID=` (faster) or `PROJECT_PATH=` (slower) (see `.env.example` or `-h`)
+ * Define `PROJECT_ID=` (see `.env.example` or `-h`)
  * `./gitlab_timetracker -h` (or `cargo run -- -h`) for usage
 
 ## Examples
  * List all time bookings and export to CSV
 
  `./gitlab_timetracker -e data.csv`
+ * Export all times in AsciiDoctor table format since date. Supports issue groups/categories
+ * ⚠️⚠️⚠️ issue categories are hardcoded in `adoc_aggregator.rs` ⚠️⚠️⚠️
+
+ `./gitlab_timetracker --since 2025-10-12 -a > data.adoc`
+
  * List all for a single Gitlab user ID, merge (--deduplicate) multiple bookings for the same issue
 
  `./gitlab_timetracker -u vorname.nachname -d`

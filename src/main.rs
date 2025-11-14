@@ -5,7 +5,6 @@ use colored::{ColoredString, Colorize};
 use csv::Writer;
 use dotenvy::dotenv;
 use graphql_client::{GraphQLQuery, Response};
-use itertools::Itertools;
 use reqwest::{
     Client,
     header::{self, HeaderMap, HeaderValue},
@@ -15,14 +14,14 @@ use time_spent::TimeSpentTimelogsNodes;
 use tokio::join;
 
 use crate::{
-    dedup::get_issue_cat_table,
+    adoc_aggregator::print_adoc,
     issues::{
         compare_print_issues, fullpath_from_either, get_issues, issue_state_to_colored_string,
     },
     types::AsIssueFilter,
 };
 
-mod dedup;
+mod adoc_aggregator;
 mod issues;
 mod types;
 
@@ -386,13 +385,14 @@ fn issue_matches(
 
 fn sort_times(times: &mut [TimeSpentTimelogsNodes]) {
     times.sort_by_key(|t| {
-        let iss_created_at = t
+        let iss_title = t
             .issue
             .as_ref()
-            .map(|issue| issue.created_at)
+            // .map(|issue| issue.created_at)
+            .map(|issue| issue.title.to_string())
             .unwrap_or_default();
 
-        (t.user.name.clone(), iss_created_at)
+        (t.user.name.clone(), iss_title)
     });
 }
 
@@ -552,100 +552,6 @@ fn print_times(
     );
 }
 
-fn print_adoc(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap<String, i64>) {
-    let map = get_issue_cat_table();
-
-    let times_mapped = times
-        .iter()
-        .map(|t| {
-            let mut thing = t.clone();
-            let web_url = thing.issue.as_ref().map(|i| i.web_url.clone());
-
-            if web_url.is_some() {
-                // find the category by issue url
-                let map_entry = map
-                    .iter()
-                    .find(|(_, issues)| issues.contains(web_url.as_ref().unwrap()));
-
-                // issue has a cat map
-                if let Some((new_name, cat_issues)) = map_entry {
-                    let mut bruh = String::new();
-                    // get new "issue url" aka list of issue urls and ids
-                    for fuck in cat_issues {
-                        let iid = fuck.split("/").last().unwrap();
-                        bruh += &format!("{}[#{}] ", fuck, iid);
-                    }
-                    bruh = bruh.trim().to_string();
-
-                    if let Some(ref mut issue) = thing.issue {
-                        issue.title = new_name.to_string();
-                        issue.web_url = bruh;
-                    }
-                    // thing.issue.unwrap().title = new_name.to_string();
-                    // thing.issue.unwrap().web_url = bruh
-                }
-
-                // // // if let Some(v) = map.get(&web_url.unwrap()) {
-                // // //     thing.issue.unwrap().title = v.to_string()
-                // // // }
-            }
-            thing
-        })
-        .collect::<Vec<_>>();
-
-    let mut times_mapped = dedup_times(times_mapped);
-    sort_times(&mut times_mapped);
-
-    let chunked = times_mapped.iter().chunk_by(|t| &t.user.name);
-    let mut iter = chunked.into_iter().peekable();
-
-    while let Some((username, group)) = iter.next() {
-        println!(
-            "== {}: Entwickler\n\n- Zeitaufwand: {:.2}h ({})\n\n|===",
-            username,
-            timesums_per_user
-                .get(username)
-                .map(|sum| *sum as f64 / 3600.0)
-                .unwrap_or(f64::NAN),
-            timesums_per_user
-                .get(username)
-                .map(|sum| secs_to_h_min(*sum))
-                .unwrap_or_default()
-                .clear()
-        );
-
-        for time in group {
-            let issue = match &time.issue {
-                Some(issue) => issue,
-                None => {
-                    continue;
-                }
-            };
-
-            println!(
-                "| +{}+ | {}{} | {:.2}%",
-                issue.title,
-                issue.web_url,
-                // no self respect
-                if issue.web_url.ends_with(']') {
-                    "".to_string()
-                } else {
-                    format!("[#{}]", issue.iid)
-                },
-                timesums_per_user
-                    .get(&time.user.name)
-                    .map(|sum| (time.time_spent as f64 / *sum as f64) * 100.0)
-                    .unwrap_or(f64::NAN),
-            )
-        }
-        println!("|===");
-
-        if iter.peek().is_some() {
-            println!("\n");
-        }
-    }
-}
-
 async fn get_times(
     client: &Client,
     gql_url: &str,
@@ -716,7 +622,7 @@ async fn get_times(
     Ok(results)
 }
 
-fn secs_to_h_min(secs: i64) -> ColoredString {
+pub fn secs_to_h_min(secs: i64) -> ColoredString {
     if secs < 30 {
         return "/".green().bold();
     }
