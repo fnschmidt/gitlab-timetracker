@@ -1,15 +1,22 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use clap::Parser;
 use colored::{ColoredString, Colorize};
 use csv::Writer;
 use dotenvy::dotenv;
+use gitlab::{
+    GitlabBuilder, RestError,
+    api::{ApiError, AsyncQuery, projects::issues::EditIssue},
+};
 use graphql_client::{GraphQLQuery, Response};
 use reqwest::{
     Client,
     header::{self, HeaderMap, HeaderValue},
 };
-use std::{collections::BTreeMap, fs::File};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+};
 use time_spent::TimeSpentTimelogsNodes;
 use tokio::join;
 
@@ -18,6 +25,7 @@ use crate::{
     issues::{
         compare_print_issues, fullpath_from_either, get_issues, issue_state_to_colored_string,
     },
+    time_spent::TimeSpentTimelogsNodesIssue,
     types::AsIssueFilter,
 };
 
@@ -28,12 +36,13 @@ mod types;
 type ProjectID = String;
 type GroupID = String;
 type Time = DateTime<Utc>;
+type UserID = String;
 
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "schema.json",
     query_path = "src/time_spent.graphql",
-    response_derives = "Debug,Clone"
+    response_derives = "Debug,Clone,Ord,PartialOrd,Eq,PartialEq"
 )]
 struct TimeSpent;
 
@@ -114,6 +123,10 @@ struct Args {
     /// List which issues have or don't have bookings (respects filter options)
     #[arg(long, env, help_heading = "Other")]
     issues: bool,
+
+    /// Add missing assignees to all issues where a non-assigned person booked time{n}Ignored when using '--adoc'
+    #[arg(long, env, help_heading = "Other")]
+    fix_assignees: bool,
 }
 
 #[tokio::main]
@@ -188,7 +201,13 @@ async fn main() -> Result<()> {
         if args.adoc {
             print_adoc(&times, &timesum_per_user);
         } else {
-            print_times(&times, &timesum_per_user, args.show_url);
+            let booking_without_assignee_cases =
+                print_times(&times, &timesum_per_user, args.show_url);
+            if args.fix_assignees {
+                fix_assignees(args.token.as_ref(), &booking_without_assignee_cases).await?;
+            } else if !booking_without_assignee_cases.is_empty() {
+                println!("\nℹ️ Assignees können automatisch korrigiert werden mit --fix-assignees")
+            }
         }
 
         if let Some(csv_path) = args.export {
@@ -196,6 +215,78 @@ async fn main() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+async fn fix_assignees(
+    token: Option<&String>,
+    booking_without_assignee_cases: &[&TimeSpentTimelogsNodes],
+) -> Result<()> {
+    if token.is_none() {
+        bail!("assignees korrigieren braucht einen gitlab token");
+    }
+
+    if booking_without_assignee_cases.is_empty() {
+        return Ok(());
+    }
+
+    let mut add_assignees_per_issue: BTreeMap<TimeSpentTimelogsNodesIssue, BTreeSet<u32>> =
+        BTreeMap::new();
+
+    for booking in booking_without_assignee_cases {
+        let issue = booking.issue.as_ref().unwrap().clone();
+        let user_id = booking
+            .user
+            .id
+            .split('/')
+            .next_back()
+            .unwrap()
+            .parse::<u32>()
+            .unwrap();
+
+        add_assignees_per_issue
+            .entry(issue)
+            .or_default()
+            .insert(user_id);
+    }
+
+    println!(
+        "\nKorrigiere {} Issues ({} Assignees)...",
+        add_assignees_per_issue.len(),
+        booking_without_assignee_cases.len()
+    );
+
+    let client = GitlabBuilder::new("gitlab.dit.htwk-leipzig.de", token.unwrap())
+        .build_async()
+        .await?;
+
+    for (i, (issue, missing_assignees)) in add_assignees_per_issue.iter().enumerate() {
+        eprint!(
+            "\r\x1B[2KIssue {} von {}... ",
+            i + 1,
+            add_assignees_per_issue.len()
+        );
+
+        let project_id: u64 = issue.project_id.unwrap().try_into().unwrap();
+        let issue_id: u64 = issue.iid.parse().unwrap();
+
+        let mut assignees = get_assignee_ids(issue).unwrap_or_default();
+        assignees.extend(missing_assignees);
+
+        let endpoint = EditIssue::builder()
+            .project(project_id)
+            .issue(issue_id)
+            .assignee_ids(assignees.iter().map(|id| Into::<u64>::into(*id)))
+            .build()?;
+
+        let res: Result<serde_json::Value, ApiError<RestError>> =
+            endpoint.query_async(&client).await;
+        if let Err(e) = res {
+            eprintln!("{}: {e} (ist das Repo archiviert?)", issue.web_url);
+        }
+    }
+
+    println!();
     Ok(())
 }
 
@@ -319,6 +410,28 @@ fn get_assignees(issue: &time_spent::TimeSpentTimelogsNodesIssue) -> Option<Vec<
         })
 }
 
+fn get_assignee_ids(issue: &time_spent::TimeSpentTimelogsNodesIssue) -> Option<Vec<u32>> {
+    issue
+        .assignees
+        .as_ref()
+        .and_then(|ass| ass.nodes.as_ref())
+        .map(|nodes| {
+            nodes
+                .iter()
+                .flatten()
+                .map(|node| {
+                    node.id
+                        .clone()
+                        .split('/')
+                        .next_back()
+                        .unwrap()
+                        .parse::<u32>()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        })
+}
+
 fn filter_times(
     times: &mut Vec<TimeSpentTimelogsNodes>,
     tags: &[String],
@@ -417,15 +530,16 @@ fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes
     map.into_values().collect()
 }
 
-fn print_times(
-    times: &[TimeSpentTimelogsNodes],
+fn print_times<'a>(
+    times: &'a [TimeSpentTimelogsNodes],
     timesums_per_user: &BTreeMap<String, i64>,
     show_url: bool,
-) {
+) -> Vec<&'a TimeSpentTimelogsNodes> {
     let mut total_secs = 0;
     let mut orphaned_bookings: Vec<(String, i64)> = Vec::new();
     // i'm not creating a struct for this
     let mut mergerequest_bookings: Vec<(String, String, String, i64)> = Vec::new();
+    let mut booking_without_assignee_cases: Vec<&TimeSpentTimelogsNodes> = Vec::new();
 
     for time in times {
         // println!("{:?}: {:?}", time.spent_at.unwrap(), time.summary);
@@ -501,6 +615,7 @@ fn print_times(
                 .as_ref()
                 .is_some_and(|asg| asg.iter().any(|s| s == &time.user.name))
         {
+            booking_without_assignee_cases.push(time);
             println!(
                 "{}",
                 format!(
@@ -550,6 +665,8 @@ fn print_times(
             (false, false) => " (⚠️ ohne verwaisten und MR-Zeiten)",
         }
     );
+
+    booking_without_assignee_cases
 }
 
 async fn get_times(

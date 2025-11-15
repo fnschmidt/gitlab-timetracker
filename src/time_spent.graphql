@@ -16,6 +16,7 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
         state
         webUrl
         createdAt
+        projectId
         labels {
           nodes {
             title
@@ -35,12 +36,14 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
           count
           nodes {
             name
+            id
           }
         }
       }
       user {
         name
         username
+        id
       }
       timeSpent
       spentAt

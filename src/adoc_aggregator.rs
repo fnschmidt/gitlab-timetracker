@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use colored::Colorize;
 use itertools::Itertools;
@@ -167,8 +167,8 @@ pub fn get_issue_cat_table() -> BTreeMap<String, Vec<String>> {
 
 pub fn build_url_to_category(
     categories: &BTreeMap<String, Vec<String>>,
-) -> HashMap<String, String> {
-    let mut m = HashMap::new();
+) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
     for (cat, urls) in categories {
         for url in urls {
             m.insert(url.clone(), cat.clone());
