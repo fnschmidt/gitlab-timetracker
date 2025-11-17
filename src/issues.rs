@@ -7,9 +7,9 @@ use graphql_client::{GraphQLQuery, Response};
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::Time;
 use crate::time_spent::{IssueState, TimeSpentTimelogsNodes};
 use crate::{PathEither, types::AsIssueFilter};
+use crate::{PathEitherArg, Time};
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -215,7 +215,7 @@ async fn get_project_issues(
 pub async fn fullpath_from_either(
     client: &Client,
     gql_url: &str,
-    path: PathEither,
+    path: PathEitherArg,
 ) -> Result<PathEither> {
     // marvellous
     let v4_url = gql_url.replace("graphql", "v4/");

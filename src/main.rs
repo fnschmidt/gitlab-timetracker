@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use clap::Parser;
 use colored::{ColoredString, Colorize};
@@ -48,13 +48,19 @@ struct TimeSpent;
 
 #[derive(Debug, clap::Args)]
 #[group(required = true, multiple = false)]
-struct PathEither {
+struct PathEitherArg {
     /// {either} The numerical project ID, for example '2366'
     #[arg(short, long, env)]
-    project_id: Option<String>,
+    project_id: Option<u32>,
 
     /// {either} The numerical group ID, for example '4586'
     #[arg(short, long, env)]
+    group_id: Option<u32>,
+}
+
+#[derive(Debug)]
+struct PathEither {
+    project_id: Option<String>,
     group_id: Option<String>,
 }
 
@@ -64,7 +70,7 @@ struct PathEither {
 struct Args {
     /// The access token for the Gitlab instance
     #[arg(long, env)]
-    token: Option<String>,
+    token: String,
     /// The Gitlab instance GraphQL URL
     #[arg(
         long,
@@ -74,9 +80,9 @@ struct Args {
     gql_url: String,
 
     #[clap(flatten)]
-    path: PathEither,
+    path: PathEitherArg,
 
-    /// Merge multiple time bookings from one person for the same issue into one time
+    /// Sum up multiple time bookings from one person for the same issue into one time
     #[arg(short, long, env, help_heading = "Data Options")]
     deduplicate: bool,
 
@@ -108,13 +114,21 @@ struct Args {
     #[arg(short = 'n', long, env, help_heading = "Filter Options")]
     issue: Option<i32>,
 
-    /// Only include time bookings created since this date/time (interpreted as local time)
-    #[arg(short, long, env, value_parser = parse_since, help_heading = "Filter Options")]
+    /// Only include time bookings created since this date/time
+    #[arg(long, env, value_parser = parse_datetime, help_heading = "Filter Options")]
     since: Option<chrono::DateTime<chrono::Utc>>,
 
-    /// Only include issues created since this date/time (interpreted as local time)
-    #[arg(long, env, value_parser = parse_since, help_heading = "Filter Options")]
+    /// Only include time bookings created until this date/time
+    #[arg(long, env, value_parser = parse_datetime, help_heading = "Filter Options")]
+    until: Option<chrono::DateTime<chrono::Utc>>,
+
+    /// Only include issues created since this date/time
+    #[arg(long, env, value_parser = parse_datetime, help_heading = "Filter Options")]
     issues_since: Option<chrono::DateTime<chrono::Utc>>,
+
+    /// Only include issues created until this date/time
+    #[arg(long, env, value_parser = parse_datetime, help_heading = "Filter Options")]
+    issues_until: Option<chrono::DateTime<chrono::Utc>>,
 
     /// Show URL for each issue
     #[arg(long, env, help_heading = "Other")]
@@ -138,7 +152,22 @@ async fn main() -> Result<()> {
 
     dotenv().ok();
     let args = Args::parse();
-    let client = build_client(args.token.as_deref());
+
+    if let Some(since) = args.since
+        && let Some(until) = args.until
+        && since >= until
+    {
+        return Err(anyhow!("'--since' muss vor '--until' liegen"));
+    };
+
+    if let Some(issues_since) = args.issues_since
+        && let Some(issues_until) = args.issues_until
+        && issues_since >= issues_until
+    {
+        return Err(anyhow!("'--issues_since' muss vor '--issues_until' liegen"));
+    }
+
+    let client = build_client(&args.token);
 
     let gitlab_path = PathEither {
         project_id: args
@@ -172,6 +201,7 @@ async fn main() -> Result<()> {
                 args.tags_any,
                 args.issue,
                 args.issues_since,
+                args.issues_until,
             )
         });
 
@@ -188,7 +218,9 @@ async fn main() -> Result<()> {
             args.tags_any,
             args.issue,
             args.issues_since,
+            args.issues_until,
             args.since,
+            args.until,
         );
 
         if args.deduplicate {
@@ -219,13 +251,9 @@ async fn main() -> Result<()> {
 }
 
 async fn fix_assignees(
-    token: Option<&String>,
+    token: &str,
     booking_without_assignee_cases: &[&TimeSpentTimelogsNodes],
 ) -> Result<()> {
-    if token.is_none() {
-        bail!("assignees korrigieren braucht einen gitlab token");
-    }
-
     if booking_without_assignee_cases.is_empty() {
         return Ok(());
     }
@@ -256,7 +284,7 @@ async fn fix_assignees(
         booking_without_assignee_cases.len()
     );
 
-    let client = GitlabBuilder::new("gitlab.dit.htwk-leipzig.de", token.unwrap())
+    let client = GitlabBuilder::new("gitlab.dit.htwk-leipzig.de", token)
         .build_async()
         .await?;
 
@@ -290,7 +318,7 @@ async fn fix_assignees(
     Ok(())
 }
 
-fn parse_since(s: &str) -> Result<DateTime<Utc>, String> {
+fn parse_datetime(s: &str) -> Result<DateTime<Utc>, String> {
     // Try parsing "YYYY-MM-DD HH:MM"
     if let Ok(naive_dt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M") {
         Ok(Local
@@ -302,7 +330,7 @@ fn parse_since(s: &str) -> Result<DateTime<Utc>, String> {
     // Try parsing "YYYY-MM-DD"
     else if let Ok(naive_date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
         let naive_dt = naive_date
-            .and_hms_opt(6, 0, 0)
+            .and_hms_opt(0, 0, 0)
             .ok_or("Invalid date, couldn't construct time")?;
         Ok(Local
             .from_local_datetime(&naive_dt)
@@ -432,6 +460,8 @@ fn get_assignee_ids(issue: &time_spent::TimeSpentTimelogsNodesIssue) -> Option<V
         })
 }
 
+// eh
+#[allow(clippy::too_many_arguments)]
 fn filter_times(
     times: &mut Vec<TimeSpentTimelogsNodes>,
     tags: &[String],
@@ -439,7 +469,9 @@ fn filter_times(
     tags_any: bool,
     issue_number: Option<i32>,
     issues_since: Option<DateTime<Utc>>,
+    issues_until: Option<DateTime<Utc>>,
     bookings_since: Option<DateTime<Utc>>,
+    bookings_until: Option<DateTime<Utc>>,
 ) {
     times.retain(|entry| match &entry.issue {
         None => true, // keep any booking without issue, so that the merge request booking warning is always shown
@@ -450,11 +482,15 @@ fn filter_times(
             tags_any,
             issue_number,
             issues_since,
+            issues_until,
         ),
     });
 
     if let Some(booking_since) = bookings_since {
         times.retain(|entry| entry.spent_at.unwrap_or_default() >= booking_since)
+    }
+    if let Some(booking_until) = bookings_until {
+        times.retain(|entry| entry.spent_at.unwrap_or_default() <= booking_until)
     }
 }
 
@@ -465,6 +501,7 @@ fn issue_matches(
     tags_any: bool,
     issue_number: Option<i32>,
     issues_since: Option<DateTime<Utc>>,
+    issues_until: Option<DateTime<Utc>>,
 ) -> bool {
     let issue_match = match issue_number {
         None => true,
@@ -488,12 +525,17 @@ fn issue_matches(
             .unwrap_or(false),
     };
 
-    let timestamp_match = match issues_since {
+    let since_match = match issues_since {
         None => true,
         Some(issues_since) => issue.created_at >= issues_since,
     };
 
-    issue_match && tags_match && milestone_match && timestamp_match
+    let until_match = match issues_until {
+        None => true,
+        Some(issues_until) => issue.created_at <= issues_until,
+    };
+
+    issue_match && tags_match && milestone_match && since_match && until_match
 }
 
 fn sort_times(times: &mut [TimeSpentTimelogsNodes]) {
@@ -510,7 +552,7 @@ fn sort_times(times: &mut [TimeSpentTimelogsNodes]) {
 }
 
 fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes> {
-    let mut map: BTreeMap<(String, String), TimeSpentTimelogsNodes> = BTreeMap::new();
+    let mut map: BTreeMap<(String, String, String), TimeSpentTimelogsNodes> = BTreeMap::new();
 
     for entry in times {
         let issue_id_str = entry
@@ -520,7 +562,11 @@ fn dedup_times(times: Vec<TimeSpentTimelogsNodes>) -> Vec<TimeSpentTimelogsNodes
             .unwrap_or("?")
             .to_string();
         // stellar
-        let key = (issue_id_str, entry.user.name.clone());
+        let key = (
+            issue_id_str,
+            entry.user.name.clone(),
+            entry.summary.clone().unwrap_or_default(),
+        );
 
         map.entry(key)
             .and_modify(|e| e.time_spent += entry.time_spent)
@@ -652,9 +698,9 @@ fn print_times<'a>(
     }
 
     println!(
-        "\n\nSumme: {}min ({}){}",
-        total_secs / 60,
+        "\n\nSumme: {} ({}min){}",
         secs_to_h_min(total_secs),
+        total_secs / 60,
         match (
             orphaned_bookings.is_empty(),
             mergerequest_bookings.is_empty()
@@ -763,14 +809,12 @@ pub fn secs_to_h_min(secs: i64) -> ColoredString {
     output.green().bold()
 }
 
-fn build_client(token: Option<&str>) -> Client {
+fn build_client(token: &str) -> Client {
     let mut headers = HeaderMap::new();
-    if let Some(token) = token {
-        headers.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", token)).unwrap(),
-        );
-    }
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {}", token)).unwrap(),
+    );
 
     Client::builder().default_headers(headers).build().unwrap()
 }

@@ -181,6 +181,8 @@ pub fn print_adoc(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap
     let map = get_issue_cat_table();
     let url_to_category = build_url_to_category(&map);
 
+    println!("= Projektbericht: X. Sprint\n:toc:\n");
+
     let user_chunked = &times
         .iter()
         .filter(|t| t.issue.is_some())

@@ -1,72 +1,76 @@
 ## Gitlab Time Tracker
  * doesn't really 'track' anything, should be called Time Exporter
 
-## Usage
- * Compile the thing
- * Add Gitlab Personal Access Token `TOKEN=` to .env (see example), or as actual env var, or as argument if you must
-    * technically optional but not for HTWK Gitlab
- * Define `PROJECT_ID=` (see `.env.example` or `-h`)
- * `./gitlab_timetracker -h` (or `cargo run -- -h`) for usage
+## Quick start
+- Build: `cargo build [--release]`
+- Provide access: set `TOKEN` and either `PROJECT_ID` or `GROUP_ID` via `.env`, environment, or CLI args
+- See help: `./gitlab_timetracker -h` (or `cargo run -- -h`)
+
+## Using AsciiDoctor output
+- Issue groups/categories are hardcoded in `src/adoc_aggregator.rs` for now
+  - A category can have a single issue (this practically renames that issue in the output)
+  - duplicate categories/issues will throw an error
+- AsciiDoc sections will be generated for all people that have booked time in the chosen time period, but a persons role might have to be updated (all are "Entwickler")
+
+## Options
+
+| Flag | Env | Description | Default/Notes |
+|------|-----|-------------|---------------|
+| `--token <TOKEN>` | `TOKEN` | Access token for the GitLab instance | Required for HTWK GitLab |
+| `--gql-url <GQL_URL>` | `GQL_URL` | GitLab GraphQL URL | `https://gitlab.dit.htwk-leipzig.de/api/graphql` |
+| `-p, --project-id <PROJECT_ID>` | `PROJECT_ID` | Numerical project ID | Either project or group is required |
+| `-g, --group-id <GROUP_ID>` | `GROUP_ID` | Numerical group ID | Either project or group is required |
+| `-d, --deduplicate` | `DEDUPLICATE` | Sum up multiple bookings from one person for the same issue | Only merges bookings when the summary (optional description) matches. No effect on AsciiDoctor output, only affects CSV or normal output |
+| `-e, --export <file.csv>` | `EXPORT` | Export data to basic CSV (respects filters/options) | |
+| `-a, --adoc` | `ADOC` | Output AsciiDoc table entries |`--fix-assignees` or `--deduplicate` are ignored |
+| `-u, --username <USERNAME>` | `USERNAME` | Filter by user | Gitlab ID without '@' like `vorname.nachname`, not full name |
+| `-t, --tags <TAGS>` | `TAGS` | Filter by issue tag | Can be used multiple times for multiple tags |
+| `--tags-any` | `TAGS_ANY` | Use OR when multiple tags are passed | Use this if you want to filter for issues that have any of the tags. Default is AND (all tags have to be present) |
+| `-m, --milestone <MILESTONE>` | `MILESTONE` | Filter by milestone | |
+| `-n, --issue <ISSUE>` | `ISSUE` | Filter for a single issue number | If using `-g`, multiple issues could be returned (since their issue numbers will be the same). You will never use this option  |
+| `--since <SINCE>` | `SINCE` | Include time bookings created since date/time | `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` |
+| `--until <UNTIL>` | `UNTIL` | Include time bookings created until date/time | `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` |
+| `--issues-since <ISSUES_SINCE>` | `ISSUES_SINCE` | Include issues created since date/time | `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` |
+| `--issues-until <ISSUES_UNTIL>` | `ISSUES_UNTIL` | Include issues created until date/time | `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` |
+| `--show-url` | `SHOW_URL` | Show URL for each issue | Only for normal output, AsciiDoctor/CSV/issue list mode will always incude URLs |
+| `--issues` | `ISSUES` | List which issues have or don't have bookings | Respects filter options |
+| `--fix-assignees` | `FIX_ASSIGNEES` | Add missing assignees where a non-assigned person booked time | Ignored when using `--adoc`. The Token must have `api` permissions to be able to write |
 
 ## Examples
- * List all time bookings and export to CSV
+- Export all time bookings to CSV
 
- `./gitlab_timetracker -e data.csv`
- * Export all times in AsciiDoctor table format since date. Supports issue groups/categories
- * ⚠️⚠️⚠️ issue categories are hardcoded in `adoc_aggregator.rs` ⚠️⚠️⚠️
+  `./gitlab_timetracker -e data.csv`
 
- `./gitlab_timetracker --since 2025-10-12 -a > data.adoc`
+- Export times since a date in AsciiDoc table format (issue groups/categories supported)
 
- * List all for a single Gitlab user ID, merge (--deduplicate) multiple bookings for the same issue
+  `./gitlab_timetracker --since 2025-10-12 -a > data.adoc`
 
- `./gitlab_timetracker -u vorname.nachname -d`
- * List all issues that have `milestone` AND `tag1` AND `another tag`, then export to CSV
+  Note: issue categories are hardcoded in `adoc_aggregator.rs`.
 
- `./gitlab_timetracker -m milestone -t tag1 -t 'another tag' -e data.csv`
+- For a single GitLab user; merge multiple bookings per issue
 
- * List all issues that have **any** `tag1` or `tag2`
+  `./gitlab_timetracker -u vorname.nachname -d`
 
- `./gitlab_timetracker --tags-any -t tag1 -t tag2`
+- Issues with milestone AND tags, then export to CSV
 
- * List times for issue #12
+  `./gitlab_timetracker -m milestone -t tag1 -t 'another tag' -e data.csv`
 
- `./gitlab_timetracker -n 12`
+- Issues with ANY of multiple tags
 
- * List issues since may 30 '25 11:00
+  `./gitlab_timetracker --tags-any -t tag1 -t tag2`
 
- `./gitlab_timetracker --since 2025-05-30\ 11:00`
+- Times for issue #12
 
- * List which issues have or dont have bookings
+  `./gitlab_timetracker -n 12`
 
- `./gitlab_timetracker --issues --since 2025-05-30 -u vorname.nachname`
+- Since a specific date/time
 
-## -h
-```
-Gitlab issue time tracking statistics helper using GraphQL
+  `./gitlab_timetracker --since 2025-05-30\ 11:00`
 
-Usage: gitlab_timetracker [OPTIONS] <--project-id <PROJECT_ID>|--group-id <GROUP_ID>>
+- Show which issues have (or don’t have) bookings, with filters
 
-Options:
-      --token <TOKEN>            The access token for the Gitlab instance [env: TOKEN=]
-      --gql-url <GQL_URL>        The Gitlab instance GraphQL URL [env: GQL_URL=] [default: https://gitlab.dit.htwk-leipzig.de/api/graphql]
-  -p, --project-id <PROJECT_ID>  {either} The numerical project ID, for example '2366' [env: PROJECT_ID=]
-  -g, --group-id <GROUP_ID>      {either} The numerical group ID, for example '4586' [env: GROUP_ID=]
-  -h, --help                     Print help
-  -V, --version                  Print version
+  `./gitlab_timetracker --issues --since 2025-05-30 -u vorname.nachname`
 
-Data Options:
-  -d, --deduplicate        Merge multiple time bookings from one person for the same issue into one time [env: DEDUPLICATE=]
-  -e, --export <file.csv>  Export data to basic CSV (respects other options) [env: EXPORT=]
-
-Filter Options:
-  -u, --username <USERNAME>    Filter by user [env: USERNAME=]
-  -t, --tags <TAGS>            Filter by issue tag [env: TAGS=]
-      --tags-any               When multiple tags are passed, use logical OR instead of AND (any tag must be present instead of all) [env: TAGS_ANY=]
-  -m, --milestone <MILESTONE>  Filter by issue milestone [env: MILESTONE=]
-  -n, --issue <ISSUE>          Filter for a single issue [n]umber [env: ISSUE=]
-  -s, --since <SINCE>          Only include issues created since this date/time (interpreted as local time) [env: SINCE=]
-
-Other:
-      --show-url  Show URL for each issue [env: SHOW_URL=]
-      --issues    List which issues have or don't have bookings (respects filter options) [env: ISSUES=]
-```
+## Notes
+- When passing date/time with spaces, escape or quote (e.g., `--since 2025-05-30\ 11:00`).
+- `--fix-assignees` will not work on archived repos. Also, if adding someone as assignee, but that person is no longer a group member, Gitlab won't return an error but will not add the person (therefore, "fixable" issues will remain)
