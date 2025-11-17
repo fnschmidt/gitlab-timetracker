@@ -1,0 +1,116 @@
+stages:
+  - lint
+  - build
+  - release
+
+# -----------------------------
+# Lint (MR only)
+# -----------------------------
+clippy:
+  stage: lint
+  image: rust:latest
+  script:
+    - rustup component add clippy
+    - cargo clippy --all-targets --all-features -- -D warnings
+  cache:
+    paths:
+      - target/
+  only:
+    - merge_requests
+
+# -----------------------------
+# Build: Windows x86_64 GNU
+# -----------------------------
+build_windows:
+  stage: build
+  image: rust:latest
+  script:
+    - rustup target add x86_64-pc-windows-gnu
+    - apt-get update && apt-get install -y mingw-w64
+    - cargo build --release --target x86_64-pc-windows-gnu
+    - mv target/x86_64-pc-windows-gnu/release/gitlab_timetracker.exe gitlab_timetracker_windows_x86-64.exe || true
+  artifacts:
+    paths:
+      - gitlab_timetracker_windows_x86-64.exe
+  cache:
+    paths:
+      - target/
+  only:
+    - main
+
+# -----------------------------
+# Build: Linux x86_64 static (musl)
+# -----------------------------
+build_linux_static:
+  stage: build
+  image: rust:latest
+  script:
+    - rustup target add x86_64-unknown-linux-musl
+    - apt-get update && apt-get install -y musl-tools
+    - cargo build --release --target x86_64-unknown-linux-musl
+    - mv target/x86_64-unknown-linux-musl/release/gitlab_timetracker gitlab_timetracker_linux_static_x86-64 || true
+  artifacts:
+    paths:
+      - gitlab_timetracker_linux_static_x86-64
+  cache:
+    paths:
+      - target/
+  only:
+    - main
+
+# -----------------------------
+# Release Job
+# -----------------------------
+create_release:
+  stage: release
+  needs:
+    - build_windows
+    - build_linux_static
+  image: rust:latest
+  script:
+    - apt-get update && apt-get install -y jq
+    # Extract version from Cargo.toml using cargo metadata
+    - VERSION=$(cargo metadata --format-version=1 --no-deps | jq -r '.packages[0].version')
+    - echo "VERSION=$VERSION" > version.env
+
+  artifacts:
+    reports:
+      dotenv: version.env
+  only:
+    - main
+
+# GitLab Release API call job
+gitlab_release:
+  stage: release
+  needs:
+    - create_release
+    - build_windows
+    - build_linux_static
+  script:
+    - source version.env
+
+    # Create Release
+    - |
+      curl --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+           --data "name=Release $VERSION" \
+           --data "tag_name=v$VERSION" \
+           --data-urlencode "description=Automated release for version $VERSION" \
+           "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases"
+
+    # Create asset link (Windows)
+    - |
+      curl --request POST \
+           --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+           --data "name=gitlab_timetracker_windows_x86-64" \
+           --data "url=$CI_PROJECT_URL/-/jobs/$CI_JOB_ID/artifacts/raw/gitlab_timetracker_windows_x86-64" \
+           "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases/v$VERSION/assets/links"
+
+    # Create asset link (Linux)
+    - |
+      curl --request POST \
+           --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+           --data "name=gitlab_timetracker_linux_static_x86-64" \
+           --data "url=$CI_PROJECT_URL/-/jobs/$CI_JOB_ID/artifacts/raw/gitlab_timetracker_linux_static_x86-64" \
+           "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases/v$VERSION/assets/links"
+  only:
+    - main
