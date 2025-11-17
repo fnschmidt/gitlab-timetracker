@@ -61,7 +61,7 @@ build_linux_static:
 # -----------------------------
 # Release Job
 # -----------------------------
-create_release:
+prepare_release:
   stage: release
   needs:
     - build_windows
@@ -79,38 +79,27 @@ create_release:
   only:
     - main
 
-# GitLab Release API call job
 gitlab_release:
   stage: release
   needs:
-    - create_release
-    - build_windows
-    - build_linux_static
+    - job: prepare_release
+    - job: build_windows
+      artifacts: true
+    - job: build_linux_static
+      artifacts: true
+  image: registry.gitlab.com/gitlab-org/release-cli:latest
   script:
-    - source version.env
-
-    # Create Release
-    - |
-      curl --header "JOB-TOKEN: $CI_JOB_TOKEN" \
-           --data "name=Release $VERSION" \
-           --data "tag_name=v$VERSION" \
-           --data-urlencode "description=Automated release for version $VERSION" \
-           "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases"
-
-    # Create asset link (Windows)
-    - |
-      curl --request POST \
-           --header "JOB-TOKEN: $CI_JOB_TOKEN" \
-           --data "name=gitlab_timetracker_windows_x86-64" \
-           --data "url=$CI_PROJECT_URL/-/jobs/$CI_JOB_ID/artifacts/raw/gitlab_timetracker_windows_x86-64" \
-           "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases/v$VERSION/assets/links"
-
-    # Create asset link (Linux)
-    - |
-      curl --request POST \
-           --header "JOB-TOKEN: $CI_JOB_TOKEN" \
-           --data "name=gitlab_timetracker_linux_static_x86-64" \
-           --data "url=$CI_PROJECT_URL/-/jobs/$CI_JOB_ID/artifacts/raw/gitlab_timetracker_linux_static_x86-64" \
-           "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases/v$VERSION/assets/links"
+    - echo "Creating release v$VERSION"
+  release:
+    tag_name: "v$VERSION"
+    ref: "$CI_COMMIT_SHA" # release-cli will create the tag at this commit if it doesn't exist
+    name: "Release $VERSION"
+    description: "Automated release for version $VERSION"
+    assets:
+      links:
+        - name: "gitlab_timetracker_windows_x86-64.exe"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_REF_NAME/raw/gitlab_timetracker_windows_x86-64.exe?job=build_windows"
+        - name: "gitlab_timetracker_linux_static_x86-64"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_REF_NAME/raw/gitlab_timetracker_linux_static_x86-64?job=build_linux_static"
   only:
     - main
