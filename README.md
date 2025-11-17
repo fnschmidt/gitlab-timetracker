@@ -7,10 +7,11 @@
 - See help: `./gitlab_timetracker -h` (or `cargo run -- -h`)
 
 ## Using AsciiDoctor output
-- Issue groups/categories are hardcoded in `src/adoc_aggregator.rs` for now
+- Issue groups/categories should be set in `categories.json`. A sample is provided (`categories.json.example`). The format is self explanatory. If this file is missing, issues will not be grouped in adoc
   - A category can have a single issue (this practically renames that issue in the output)
   - duplicate categories/issues will throw an error
 - AsciiDoc sections will be generated for all people that have booked time in the chosen time period, but a persons role might have to be updated (all are "Entwickler")
+- Update `'X'. Sprint` in output, obviously
 
 ## Options
 
@@ -22,7 +23,7 @@
 | `-g, --group-id <GROUP_ID>` | `GROUP_ID` | Numerical group ID | Either project or group is required |
 | `-d, --deduplicate` | `DEDUPLICATE` | Sum up multiple bookings from one person for the same issue | Only merges bookings when the summary (optional description) matches. No effect on AsciiDoctor output, only affects CSV or normal output |
 | `-e, --export <file.csv>` | `EXPORT` | Export data to basic CSV (respects filters/options) | |
-| `-a, --adoc` | `ADOC` | Output AsciiDoc table entries |`--fix-assignees` or `--deduplicate` are ignored |
+| `-a, --adoc` | `ADOC` | Output AsciiDoc table entries |`--fix-assignees` or `--deduplicate` are ignored. Using `categories.json` is recommended |
 | `-u, --username <USERNAME>` | `USERNAME` | Filter by user | Gitlab ID without '@' like `vorname.nachname`, not full name |
 | `-t, --tags <TAGS>` | `TAGS` | Filter by issue tag | Can be used multiple times for multiple tags |
 | `--tags-any` | `TAGS_ANY` | Use OR when multiple tags are passed | Use this if you want to filter for issues that have any of the tags. Default is AND (all tags have to be present) |
@@ -45,7 +46,7 @@
 
   `./gitlab_timetracker --since 2025-10-12 -a > data.adoc`
 
-  Note: issue categories are hardcoded in `adoc_aggregator.rs`.
+  Note: issue groups/categories should be set in `categories.json`.
 
 - For a single GitLab user; merge multiple bookings per issue
 

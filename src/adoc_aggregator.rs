@@ -32,132 +32,52 @@ pub struct GroupAgg {
 }
 
 pub fn get_issue_cat_table() -> BTreeMap<String, Vec<String>> {
-    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let file = match std::fs::File::open("categories.json") {
+        Ok(file) => file,
+        Err(_) => {
+            eprintln!(
+                "categories.json existiert nicht, adoc wird keine Kategorien/Gruppen haben\n"
+            );
+            return BTreeMap::new();
+        }
+    };
 
-    // hier kategoriename and zugehörige issues reinklatschen
-    // eine kategorie kann auch 1 issue haben
-    // issues dürfen nur in 1 kategorie sein
-    let data = [
-        (
-            "Teammeeting",
-            vec![
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/209",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/210",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/214",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/222",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/225",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/233",
-            ],
-        ),
-        (
-            "Sponsorenmeeting",
-            vec![
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/211",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/213",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/228",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/229",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/230",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/231",
-            ],
-        ),
-        (
-            "Solid Pods",
-            vec![
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/25",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/3",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/14",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/server-config/-/issues/7",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/42",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/37",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/server-config/-/issues/8",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/server-config/-/issues/9",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/server-config/-/work_items/17",
-            ],
-        ),
-        (
-            "Komponententests",
-            vec![
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/22",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/20",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/19",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/18",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/17",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/16",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/15",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/14",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/15",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/23",
-            ],
-        ),
-        (
-            "Dokumentation und Planung",
-            vec![
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/221",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/227",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/219",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/30",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/44",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/224",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/226",
-            ],
-        ),
-        (
-            "Organisatorisches",
-            vec![
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/220",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/216",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/232",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/mein-kiel-proaktiv/-/issues/215",
-            ],
-        ),
-        (
-            "Funktionserweiterung Frontend",
-            vec![
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/4",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/26",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/10",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/13",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/12",
-            ],
-        ),
-        (
-            "Überarbeitungen im Frontend",
-            vec![
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/35",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/36",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/38/",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/39",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/40",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/41",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/34",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/work_items/43",
-                "https://gitlab.dit.htwk-leipzig.de/projekt2025-k-proaktive-services-mit-mein.kiel/frontend-v2/-/issues/31",
-            ],
-        ),
-    ];
+    let reader = std::io::BufReader::new(file);
 
-    let urls_flattened = data.iter().flat_map(|thing| &thing.1);
-    let mut seen = std::collections::HashSet::new();
-    for i in urls_flattened {
-        if let Err(e) = Url::parse(i) {
-            panic!("invalid url {}: {}", *i, e);
+    let data: Vec<(String, Vec<String>)> = serde_json::from_reader(reader).unwrap_or_else(|e| {
+        panic!(
+            "failed to parse categories.json as Vec<(String, Vec<String>)>: {}",
+            e
+        )
+    });
+
+    let mut map = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+
+    for (category, ref issues) in data {
+        if category.trim().is_empty() {
+            panic!("eine kategorie ist namenlos");
         }
 
-        if !seen.insert(*i) {
-            panic!("duplicate issue url {}", *i);
+        if map.contains_key(&category) {
+            panic!("kategorie existiert mehrmals: {:?}", category);
+        };
+
+        for i in issues {
+            if i.trim().is_empty() {
+                panic!("eine issue-url ist leer in category {}", category);
+            }
+
+            if let Err(e) = Url::parse(i) {
+                panic!("invalid url {} in category {}: {}", i, category, e);
+            }
+            if !seen.insert(i.clone()) {
+                panic!("duplicate issue url {} appears in multiple categories", i);
+            }
         }
 
-        if i.is_empty() {
-            panic!("eine issue-url ist leer")
-        }
-    }
-
-    for (new_title, issues) in data {
-        if map.contains_key(new_title) {
-            panic!("DUPLICATE KEY {}", new_title);
-        }
         map.insert(
-            new_title.to_string(),
+            category.to_string(),
             issues.iter().map(|i| i.to_string()).collect(),
         );
     }
