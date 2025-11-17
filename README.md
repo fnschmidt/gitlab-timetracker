@@ -2,7 +2,9 @@
  * doesn't really 'track' anything, should be called Time Exporter
 
 ## Quick start
-- Build: `cargo build [--release]`
+- Download the [latest (Windows/Linux) release](/-/releases/permalink/latest) (`x86_64`, but emulation on `aarch64` also works fine)
+  - Alternatively, build from source: `cargo build [--release]`
+
 - Provide access: set `TOKEN` and either `PROJECT_ID` or `GROUP_ID` via `.env`, environment, or CLI args
 - See help: `./gitlab_timetracker -h` (or `cargo run -- -h`)
 
