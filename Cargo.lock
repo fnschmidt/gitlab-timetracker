@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "gitlab_timetracker"
-version = "1.5.2"
+version = "1.5.3"
 dependencies = [
  "anyhow",
  "chrono",

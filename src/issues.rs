@@ -188,13 +188,13 @@ async fn get_project_issues(
             .send()
             .await?
             .error_for_status()?
-            .json::<Response<group_issues::ResponseData>>()
+            .json::<Response<project_issues::ResponseData>>()
             .await?;
 
         if let Some(recv_issues) = response
             .data
-            .and_then(|data| data.group)
-            .and_then(|grp| grp.issues)
+            .and_then(|data| data.project)
+            .and_then(|proj| proj.issues)
         {
             has_next_page = recv_issues.page_info.has_next_page;
             after_cursor = recv_issues.page_info.end_cursor;
