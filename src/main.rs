@@ -1,8 +1,7 @@
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use colored::{ColoredString, Colorize};
-use csv::Writer;
 use dotenvy::dotenv;
 use gitlab::{
     GitlabBuilder, RestError,
@@ -13,15 +12,17 @@ use reqwest::{
     Client,
     header::{self, HeaderMap, HeaderValue},
 };
+use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
+    io::{self, Write},
 };
 use time_spent::TimeSpentTimelogsNodes;
 use tokio::join;
 
 use crate::{
-    adoc_aggregator::print_adoc,
+    adoc_aggregator::generate_adoc,
     issues::{
         compare_print_issues, fullpath_from_either, get_issues, issue_state_to_colored_string,
     },
@@ -86,14 +87,6 @@ struct Args {
     #[arg(short, long, env, help_heading = "Data Options")]
     deduplicate: bool,
 
-    /// Export data to basic CSV (respects other options)
-    #[arg(short, long, env, id = "file.csv", help_heading = "Data Options")]
-    export: Option<String>,
-
-    /// Print data as AsciiDoc table entries
-    #[arg(short, long, env, help_heading = "Data Options")]
-    adoc: bool,
-
     /// Filter by user
     #[arg(short, long, env, help_heading = "Filter Options")]
     username: Option<String>,
@@ -130,17 +123,36 @@ struct Args {
     #[arg(long, env, value_parser = parse_datetime, help_heading = "Filter Options")]
     issues_until: Option<chrono::DateTime<chrono::Utc>>,
 
-    /// Show URL for each issue
-    #[arg(long, env, help_heading = "Other")]
-    show_url: bool,
+    /// Program mode. Defaults to 'times' if omitted
+    #[command(subcommand)]
+    mode: Option<Mode>,
+}
 
-    /// List which issues have or don't have bookings (respects filter options)
-    #[arg(long, env, help_heading = "Other")]
-    issues: bool,
-
-    /// Add missing assignees to all issues where a non-assigned person booked time{n}Ignored when using '--adoc'
-    #[arg(long, env, help_heading = "Other")]
-    fix_assignees: bool,
+#[derive(Debug, Subcommand, Clone)]
+enum Mode {
+    /// Show time booking entries (default)
+    Times {
+        /// Show URL for each issue
+        #[arg(long, env, help_heading = "Other")]
+        show_url: bool,
+        /// Add missing assignees to all issues where a non-assigned person booked time
+        #[arg(long, env, help_heading = "Other")]
+        fix_assignees: bool,
+    },
+    /// Show time entries and also export CSV (requires --export <file.csv>)
+    Csv {
+        /// Export data to basic CSV (respects other options)
+        #[arg(short, long, env, id = "file.csv")]
+        export: Option<String>,
+    },
+    /// Show issues with/without time booking entries
+    Issues,
+    /// Print time bookings in AsciiDoc format to stdout
+    Adoc {
+        /// Optional export path, else stdout
+        #[arg(short, long, env, id = "file.adoc")]
+        export: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -153,19 +165,7 @@ async fn main() -> Result<()> {
     dotenv().ok();
     let args = Args::parse();
 
-    if let Some(since) = args.since
-        && let Some(until) = args.until
-        && since >= until
-    {
-        return Err(anyhow!("'--since' muss vor '--until' liegen"));
-    };
-
-    if let Some(issues_since) = args.issues_since
-        && let Some(issues_until) = args.issues_until
-        && issues_since >= issues_until
-    {
-        return Err(anyhow!("'--issues_since' muss vor '--issues_until' liegen"));
-    }
+    validate_args(&args)?;
 
     let client = build_client(&args.token);
 
@@ -183,74 +183,155 @@ async fn main() -> Result<()> {
     };
 
     let times_fut = get_times(&client, &args.gql_url, &gitlab_path, args.username.as_ref());
+    let issues_fut = async {
+        let fullpath = fullpath_from_either(&client, &args.gql_url, args.path).await?;
+        get_issues(&client, &args.gql_url, fullpath)
+            .await
+            .map(|mut issues| {
+                issues.retain(|issue| {
+                    issue_matches(
+                        issue,
+                        &args.tags,
+                        args.milestone.as_deref(),
+                        args.tags_any,
+                        args.issue,
+                        args.issues_since,
+                        args.issues_until,
+                    )
+                });
 
-    if args.issues {
-        let issues_fut = async {
-            let fullpath = fullpath_from_either(&client, &args.gql_url, args.path).await?;
-            get_issues(&client, &args.gql_url, fullpath).await
-        };
+                issues.sort_by_key(|issue| issue.created_at);
+                issues
+            })
+    };
 
-        let (times_res, issues_res) = join!(times_fut, issues_fut);
-        let (times, mut issues) = (times_res?, issues_res?);
+    let mode = args.mode.unwrap_or(Mode::Times {
+        show_url: false,
+        fix_assignees: false,
+    });
 
-        issues.retain(|issue| {
-            issue_matches(
-                issue,
+    match mode {
+        Mode::Issues => {
+            let (times_res, issues_res) = join!(times_fut, issues_fut);
+            let (times, issues) = (times_res?, issues_res?);
+
+            compare_print_issues(&times, &issues, false);
+        }
+        Mode::Adoc { export } => {
+            let mut times = times_fut.await?;
+
+            filter_times(
+                &mut times,
                 &args.tags,
                 args.milestone.as_deref(),
                 args.tags_any,
                 args.issue,
                 args.issues_since,
                 args.issues_until,
-            )
-        });
+                args.since,
+                args.until,
+            );
 
-        issues.sort_by_key(|issue| issue.created_at);
+            if args.deduplicate {
+                times = dedup_times(times);
+            }
 
-        compare_print_issues(&times, &issues, args.show_url);
-    } else {
-        let mut times = times_fut.await?;
+            sort_times(&mut times);
+            let timesum_per_user = get_timesum_per_user(&times);
 
-        filter_times(
-            &mut times,
-            &args.tags,
-            args.milestone.as_deref(),
-            args.tags_any,
-            args.issue,
-            args.issues_since,
-            args.issues_until,
-            args.since,
-            args.until,
-        );
-
-        if args.deduplicate {
-            times = dedup_times(times);
+            generate_adoc(&times, &timesum_per_user, export)?;
         }
+        Mode::Times {
+            show_url,
+            fix_assignees,
+        } => {
+            let mut times = times_fut.await?;
 
-        sort_times(&mut times);
-        let timesum_per_user = get_timesum_per_user(&times);
+            filter_times(
+                &mut times,
+                &args.tags,
+                args.milestone.as_deref(),
+                args.tags_any,
+                args.issue,
+                args.issues_since,
+                args.issues_until,
+                args.since,
+                args.until,
+            );
 
-        if args.adoc {
-            print_adoc(&times, &timesum_per_user);
-        } else {
-            let booking_without_assignee_cases =
-                print_times(&times, &timesum_per_user, args.show_url);
-            if args.fix_assignees {
-                fix_assignees(args.token.as_ref(), &booking_without_assignee_cases).await?;
+            if args.deduplicate {
+                times = dedup_times(times);
+            }
+
+            sort_times(&mut times);
+            let timesum_per_user = get_timesum_per_user(&times);
+
+            let booking_without_assignee_cases = print_times(&times, &timesum_per_user, show_url);
+            if fix_assignees {
+                add_missing_assignees_timebooking(
+                    args.token.as_ref(),
+                    &booking_without_assignee_cases,
+                )
+                .await?;
             } else if !booking_without_assignee_cases.is_empty() {
                 println!("\nℹ️ Assignees können automatisch korrigiert werden mit --fix-assignees")
             }
         }
+        Mode::Csv { export } => {
+            let mut times = times_fut.await?;
 
-        if let Some(csv_path) = args.export {
-            write_csv(&csv_path, &times, &timesum_per_user)?
+            filter_times(
+                &mut times,
+                &args.tags,
+                args.milestone.as_deref(),
+                args.tags_any,
+                args.issue,
+                args.issues_since,
+                args.issues_until,
+                args.since,
+                args.until,
+            );
+
+            if args.deduplicate {
+                times = dedup_times(times);
+            }
+
+            sort_times(&mut times);
+            let timesum_per_user = get_timesum_per_user(&times);
+
+            generate_csv(&times, &timesum_per_user, export)?;
         }
     }
 
     Ok(())
 }
 
-async fn fix_assignees(
+fn validate_args(args: &Args) -> Result<()> {
+    if let Some(since) = args.since
+        && let Some(until) = args.until
+        && since >= until
+    {
+        return Err(anyhow!("'--since' muss vor '--until' liegen"));
+    };
+
+    if let Some(issues_since) = args.issues_since
+        && let Some(issues_until) = args.issues_until
+        && issues_since >= issues_until
+    {
+        return Err(anyhow!("'--issues_since' muss vor '--issues_until' liegen"));
+    }
+
+    match args.mode {
+        Some(Mode::Adoc { export: None }) | Some(Mode::Csv { export: None }) => {
+            eprintln!("Warnung: Kein Export-Pfad angegeben, Ausgabe auf stdout\n");
+        }
+        _ => (),
+    };
+
+    Ok(())
+}
+
+async fn add_missing_assignees_timebooking(
     token: &str,
     booking_without_assignee_cases: &[&TimeSpentTimelogsNodes],
 ) -> Result<()> {
@@ -352,72 +433,96 @@ fn get_timesum_per_user(times: &[TimeSpentTimelogsNodes]) -> BTreeMap<String, i6
     result
 }
 
-fn write_csv(
-    csv_path: &str,
+#[derive(Serialize)]
+struct CsvRow {
+    #[serde(rename = "Person")]
+    person: String,
+    #[serde(rename = "Gitlab-ID")]
+    gitlab_id: String,
+    #[serde(rename = "Issue")]
+    issue: String,
+    #[serde(rename = "URL")]
+    url: String,
+    #[serde(rename = "Issue erstellt")]
+    issue_erstellt: String,
+    #[serde(rename = "Issuestatus")]
+    issuestatus: String,
+    #[serde(rename = "Titel")]
+    titel: String,
+    #[serde(rename = "Ist KEIN Assignee")]
+    ist_kein_assignee: String,
+    #[serde(rename = "Zeitbuchung-Kommentar")]
+    zeitbuchung_kommentar: String,
+    #[serde(rename = "Stunden")]
+    stunden: String,
+    #[serde(rename = "Issue-Zeitschätzung")]
+    issue_zeitschaetzung: String,
+    #[serde(rename = "Issue-Stunden total")]
+    issue_stunden_total: String,
+    #[serde(rename = "Summe Nutzerstunden")]
+    summe_nutzerstunden: String,
+    #[serde(rename = "Anteil an Nutzerstunden (%)")]
+    anteil_an_nutzerstunden_prozent: String,
+}
+
+fn generate_csv(
     times: &[TimeSpentTimelogsNodes],
     timesums_per_user: &BTreeMap<String, i64>,
+    export_path: Option<String>,
 ) -> Result<()> {
-    let file = File::create(csv_path)?;
-    let mut wtr = Writer::from_writer(file);
-
-    wtr.write_record([
-        "Person",
-        "Gitlab-ID",
-        "Issue",
-        "URL",
-        "Issue erstellt",
-        "Issuestatus",
-        "Titel",
-        "Ist KEIN Assignee",
-        "Zeitbuchung-Kommentar",
-        "Stunden",
-        "Issue-Zeitschätzung",
-        "Issue-Stunden total",
-        "Summe Nutzerstunden",
-        "Anteil an Nutzerstunden (%)",
-    ])?;
+    let wtr_impl: Box<dyn Write> = match export_path {
+        Some(path) => Box::new(File::create(path)?),
+        None => Box::new(io::stdout()),
+    };
+    let mut wtr = csv::Writer::from_writer(wtr_impl);
 
     for time in times {
         if let Some(issue) = &time.issue {
             let assignees = get_assignees(issue);
-
             let is_assignee = assignees
                 .map(|asg| asg.iter().any(|s| s == &time.user.name))
                 .unwrap_or(false);
 
-            wtr.write_record(&[
-                time.user.name.to_string(),
-                time.user.username.to_string(),
-                issue.iid.to_string(),
-                issue.web_url.to_string(),
-                issue.created_at.with_timezone(&Local).to_rfc3339(),
-                issue_state_to_colored_string(&issue.state)
+            let row = CsvRow {
+                person: time.user.name.to_string(),
+                gitlab_id: time.user.username.to_string(),
+                issue: issue.iid.to_string(),
+                url: issue.web_url.to_string(),
+                issue_erstellt: issue.created_at.with_timezone(&Local).to_rfc3339(),
+                issuestatus: issue_state_to_colored_string(&issue.state)
                     .escape_default()
                     .to_string(),
-                issue.title.to_string(),
-                (if is_assignee { "" } else { "X" }).to_string(),
-                time.summary
+                titel: issue.title.to_string(),
+                ist_kein_assignee: if is_assignee {
+                    String::new()
+                } else {
+                    "X".to_string()
+                },
+                zeitbuchung_kommentar: time
+                    .summary
                     .as_ref()
                     .map(|s| s.to_string())
                     .unwrap_or_default(),
-                format!("{:.2}", time.time_spent as f64 / 3600.0),
-                format!("{:.2}", issue.time_estimate as f64 / 3600.0),
-                format!("{:.2}", issue.total_time_spent as f64 / 3600.0),
-                format!(
+                stunden: format!("{:.2}", time.time_spent as f64 / 3600.0),
+                issue_zeitschaetzung: format!("{:.2}", issue.time_estimate as f64 / 3600.0),
+                issue_stunden_total: format!("{:.2}", issue.total_time_spent as f64 / 3600.0),
+                summe_nutzerstunden: format!(
                     "{:.2}",
                     timesums_per_user
                         .get(&time.user.name)
                         .map(|sum| *sum as f64 / 3600.0)
                         .unwrap_or(f64::NAN)
                 ),
-                format!(
+                anteil_an_nutzerstunden_prozent: format!(
                     "{:.2}",
                     timesums_per_user
                         .get(&time.user.name)
                         .map(|sum| time.time_spent as f64 / *sum as f64 * 100.0)
                         .unwrap_or(f64::NAN)
                 ),
-            ])?;
+            };
+
+            wtr.serialize(row)?;
         }
     }
 
