@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow};
-use chrono::Local;
+use chrono::{DateTime, Local, Utc};
 use colored::{ColoredString, Colorize};
 use graphql_client::{GraphQLQuery, Response};
 use reqwest::Client;
@@ -263,4 +263,82 @@ pub async fn fullpath_from_either(
         project_id: proj_path,
         group_id: group_path,
     })
+}
+
+// eh
+#[allow(clippy::too_many_arguments)]
+pub fn filter_times(
+    times: &mut Vec<TimeSpentTimelogsNodes>,
+    tags: &[String],
+    milestone: Option<&str>,
+    tags_any: bool,
+    issue_number: Option<i32>,
+    issues_since: Option<DateTime<Utc>>,
+    issues_until: Option<DateTime<Utc>>,
+    bookings_since: Option<DateTime<Utc>>,
+    bookings_until: Option<DateTime<Utc>>,
+) {
+    times.retain(|entry| match &entry.issue {
+        None => true, // keep any booking without issue, so that the merge request booking warning is always shown
+        Some(issue) => issue_matches(
+            &issue.into(),
+            tags,
+            milestone,
+            tags_any,
+            issue_number,
+            issues_since,
+            issues_until,
+        ),
+    });
+
+    if let Some(booking_since) = bookings_since {
+        times.retain(|entry| entry.spent_at.unwrap_or_default() >= booking_since)
+    }
+    if let Some(booking_until) = bookings_until {
+        times.retain(|entry| entry.spent_at.unwrap_or_default() <= booking_until)
+    }
+}
+
+pub fn issue_matches(
+    issue: &AsIssueFilter,
+    tags: &[String],
+    milestone: Option<&str>,
+    tags_any: bool,
+    issue_number: Option<i32>,
+    issues_since: Option<DateTime<Utc>>,
+    issues_until: Option<DateTime<Utc>>,
+) -> bool {
+    let issue_match = match issue_number {
+        None => true,
+        Some(issue_number) => issue.iid == issue_number,
+    };
+
+    let tags_match = match tags.is_empty() {
+        true => true,
+        false => match tags_any {
+            true => tags.iter().any(|tag| issue.labels.contains(tag)),
+            false => tags.iter().all(|tag| issue.labels.contains(tag)),
+        },
+    };
+
+    let milestone_match = match milestone {
+        None => true,
+        Some(milestone) => issue
+            .milestone
+            .as_ref()
+            .map(|m| m == milestone)
+            .unwrap_or(false),
+    };
+
+    let since_match = match issues_since {
+        None => true,
+        Some(issues_since) => issue.created_at >= issues_since,
+    };
+
+    let until_match = match issues_until {
+        None => true,
+        Some(issues_until) => issue.created_at <= issues_until,
+    };
+
+    issue_match && tags_match && milestone_match && since_match && until_match
 }

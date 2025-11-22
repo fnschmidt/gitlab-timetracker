@@ -8,7 +8,10 @@ use std::{
 };
 use url::Url;
 
-use crate::{secs_to_h_min, time_spent::TimeSpentTimelogsNodes};
+use crate::{
+    time_bookings::{get_timesum_per_user, secs_to_h_min},
+    time_spent::TimeSpentTimelogsNodes,
+};
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub struct IssueUrlAndIid {
@@ -101,15 +104,13 @@ pub fn build_url_to_category(
     m
 }
 
-pub fn generate_adoc(
-    times: &[TimeSpentTimelogsNodes],
-    timesums_per_user: &BTreeMap<String, i64>,
-    export_path: Option<String>,
-) -> Result<()> {
+pub fn generate_adoc(times: &[TimeSpentTimelogsNodes], export_path: Option<String>) -> Result<()> {
     let mut wtr: Box<dyn Write> = match export_path {
         Some(path) => Box::new(File::create(path)?),
         None => Box::new(io::stdout()),
     };
+
+    let timesum_per_user = get_timesum_per_user(times);
 
     let map = get_issue_cat_table();
     let url_to_category = build_url_to_category(&map);
@@ -127,11 +128,11 @@ pub fn generate_adoc(
             wtr,
             "== {}: Entwickler\n\n- Zeitaufwand: {:.2}h ({})\n\n|===",
             username,
-            timesums_per_user
+            timesum_per_user
                 .get(username)
                 .map(|sum| *sum as f64 / 3600.0)
                 .unwrap_or(f64::NAN),
-            timesums_per_user
+            timesum_per_user
                 .get(username)
                 .map(|sum| secs_to_h_min(*sum))
                 .unwrap_or_default()
@@ -185,7 +186,7 @@ pub fn generate_adoc(
                 "| +{}+ | {} | {:.2}%",
                 group.label,
                 urls_str,
-                timesums_per_user
+                timesum_per_user
                     .get(username)
                     .map(|sum| (group.seconds as f64 / *sum as f64) * 100.0)
                     .unwrap_or(f64::NAN),
