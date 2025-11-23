@@ -1,10 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet};
-
+use anyhow::Result;
 use colored::Colorize;
 use itertools::Itertools;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{self, Write},
+};
 use url::Url;
 
-use crate::{secs_to_h_min, time_spent::TimeSpentTimelogsNodes};
+use crate::{
+    time_bookings::{get_timesum_per_user, secs_to_h_min},
+    time_spent::TimeSpentTimelogsNodes,
+};
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub struct IssueUrlAndIid {
@@ -36,7 +43,7 @@ pub fn get_issue_cat_table() -> BTreeMap<String, Vec<String>> {
         Ok(file) => file,
         Err(_) => {
             eprintln!(
-                "categories.json existiert nicht, adoc wird keine Kategorien/Gruppen haben\n"
+                "Warnung: categories.json existiert nicht, adoc wird keine Kategorien/Gruppen haben\n"
             );
             return BTreeMap::new();
         }
@@ -97,11 +104,18 @@ pub fn build_url_to_category(
     m
 }
 
-pub fn print_adoc(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap<String, i64>) {
+pub fn generate_adoc(times: &[TimeSpentTimelogsNodes], export_path: Option<String>) -> Result<()> {
+    let mut wtr: Box<dyn Write> = match export_path {
+        Some(path) => Box::new(File::create(path)?),
+        None => Box::new(io::stdout()),
+    };
+
+    let timesum_per_user = get_timesum_per_user(times);
+
     let map = get_issue_cat_table();
     let url_to_category = build_url_to_category(&map);
 
-    println!("= Projektbericht: X. Sprint\n:toc:\n");
+    writeln!(wtr, "= Projektbericht: X. Sprint\n:toc:\n")?;
 
     let user_chunked = &times
         .iter()
@@ -110,19 +124,20 @@ pub fn print_adoc(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap
     let mut iter = user_chunked.into_iter().peekable();
 
     while let Some((username, user_times)) = iter.next() {
-        println!(
+        writeln!(
+            wtr,
             "== {}: Entwickler\n\n- Zeitaufwand: {:.2}h ({})\n\n|===",
             username,
-            timesums_per_user
+            timesum_per_user
                 .get(username)
                 .map(|sum| *sum as f64 / 3600.0)
                 .unwrap_or(f64::NAN),
-            timesums_per_user
+            timesum_per_user
                 .get(username)
                 .map(|sum| secs_to_h_min(*sum))
                 .unwrap_or_default()
                 .clear()
-        );
+        )?;
 
         let mut agg: BTreeMap<GroupKey, GroupAgg> = BTreeMap::new();
 
@@ -166,21 +181,24 @@ pub fn print_adoc(times: &[TimeSpentTimelogsNodes], timesums_per_user: &BTreeMap
                 .map(|i| format!("{}[#{}]", i.url, i.iid))
                 .join(" ");
 
-            println!(
+            writeln!(
+                wtr,
                 "| +{}+ | {} | {:.2}%",
                 group.label,
                 urls_str,
-                timesums_per_user
+                timesum_per_user
                     .get(username)
                     .map(|sum| (group.seconds as f64 / *sum as f64) * 100.0)
                     .unwrap_or(f64::NAN),
-            );
+            )?;
         }
 
-        println!("|===");
+        writeln!(wtr, "|===")?;
 
         if iter.peek().is_some() {
-            println!("\n");
+            writeln!(wtr, "\n")?;
         }
     }
+
+    Ok(())
 }
