@@ -127,17 +127,17 @@ enum Mode {
         #[arg(long, env, help_heading = "Other")]
         fix_assignees: bool,
     },
-    /// Show time entries and also export CSV (requires --export <file.csv>)
+    /// Export time entries as CSV (stdout or --export <file.csv>)
     Csv {
-        /// Export data to basic CSV (respects other options)
+        /// Optional CSV file path
         #[arg(short, long, env, id = "file.csv")]
         export: Option<String>,
     },
     /// Show issues with/without time booking entries
     Issues,
-    /// Print time bookings in AsciiDoc format to stdout
+    /// Export time entries in AsciiDoctor format (stdout or --export <file.adoc>)
     Adoc {
-        /// Optional export path, else stdout
+        /// Optional adoc file path [env: EXPORT=]
         #[arg(short, long, env, id = "file.adoc")]
         export: Option<String>,
     },
