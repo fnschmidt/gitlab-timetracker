@@ -34,6 +34,8 @@ pub async fn generate_puml_graph(
     };
 
     let mut child_to_parent: Vec<(String, RelatedIssue)> = Vec::new();
+    let mut project_list: BTreeSet<String> = BTreeSet::new();
+    let mut project_unknown_present = false;
 
     let tasks = issues
         .iter()
@@ -63,12 +65,16 @@ pub async fn generate_puml_graph(
         ));
     }
 
+    // draw plantuml header
     let mut plantuml_text = r##"@startdot
 digraph G {
   layout=neato;
   mode=ipsep;
   overlap=prism;
   splines=true;
+  labelloc="t"; // color to project legend at top left (actual legend defined at bottom)
+  labeljust="l";
+  margin="0.3,0.3";
 
   node [shape=box, style="rounded,filled"];
 
@@ -77,11 +83,18 @@ digraph G {
 
     let mut existing_nodes = BTreeSet::new();
 
-    // create issue nodes
+    // create issue nodes (for all issues directly in filter criteria)
     for issue in issues {
         existing_nodes.insert(issue.id.sanitize_id());
 
-        let proj_url = &issue.url.split('/').take(5).collect::<String>();
+        let proj_url = &issue
+            .url
+            .split("/-/")
+            .next()
+            .and_then(|bef| bef.rsplit('/').next())
+            .unwrap();
+
+        project_list.insert(proj_url.to_string());
         create_graphviz_node(&issue.id, &issue.title, Some(proj_url), &mut plantuml_text);
     }
 
@@ -90,6 +103,9 @@ digraph G {
     // draw child task relationships
     for (child, parent) in child_to_parent {
         if existing_nodes.insert(parent.id.sanitize_id()) {
+            // if the parent is not in the filter criteria (eg. filtering for Sprint 4, but parent is Sprint 3),
+            // create a node and set the flag used in the legend
+            project_unknown_present = true;
             create_graphviz_node(&parent.id, &parent.title, None, &mut plantuml_text);
         }
 
@@ -102,14 +118,15 @@ digraph G {
 
     plantuml_text += "\n";
 
-    // relates-to is reflexive, we dont need A-B and B-A lines.
+    // relates-to is symmetric, we dont need A-B and B-A lines.
     // therefore, keep track of already drawn relationships
     let mut drawn_relationships = BTreeSet::new();
 
     // draw related-to/blocked-by/blocks relationships
     for issue in issues {
-        for blocked_by in &issue.blocked_by_ids {
+        for blocked_by in &issue.blocked_by {
             if existing_nodes.insert(blocked_by.id.sanitize_id()) {
+                project_unknown_present = true;
                 create_graphviz_node(&blocked_by.id, &blocked_by.title, None, &mut plantuml_text);
             }
 
@@ -119,11 +136,10 @@ digraph G {
                 blocked_by.id.sanitize_id()
             );
         }
-        // for blocked_by in issue.blocked_by_ids {
 
-        // }
-        for relates_to in &issue.related_ids {
+        for relates_to in &issue.related_to {
             if existing_nodes.insert(relates_to.id.sanitize_id()) {
+                project_unknown_present = true;
                 create_graphviz_node(&relates_to.id, &relates_to.title, None, &mut plantuml_text);
             }
 
@@ -142,10 +158,30 @@ digraph G {
         }
     }
 
+    // draw legend (color to project name)
+    if !project_list.is_empty() {
+        plantuml_text += r##"label=<
+    <TABLE BORDER="0" CELLBORDER="1" CELLPADDING="4" COLOR="#AAAAAA">
+        <TR><TD COLSPAN="2"><B>Legende</B></TD></TR>"##;
+        plantuml_text += "\n";
+
+        if project_unknown_present {
+            plantuml_text += "<TR><TD WIDTH=\"14\" HEIGHT=\"14\" BGCOLOR=\"#000000\"></TD><TD>Projekt außerhalb des Filters</TD></TR>\n";
+        }
+
+        for p in project_list {
+            plantuml_text += &format!(
+                "<TR><TD WIDTH=\"14\" HEIGHT=\"14\" BGCOLOR=\"{}\"></TD><TD>{}</TD></TR>\n",
+                string_to_rgb(&p),
+                p
+            );
+        }
+        plantuml_text += "</TABLE>\n>;";
+    }
+
     plantuml_text += "\n}\n@enddot";
 
     writeln!(wtr, "{}", plantuml_text)?;
-
     Ok(())
 }
 
@@ -198,7 +234,7 @@ async fn get_workitem_parent(
         .json::<Response<get_work_item_with_children::ResponseData>>()
         .await?;
 
-    // workItem it workitems.graphql is marked deprecated even though it isn't (it is experimental)
+    // workItem in workitems.graphql is marked deprecated even though it isn't (it is experimental)
     // therefore data.work_item is wrongly marked as deprecated
     #[allow(deprecated)]
     if let Some(widgets) = response
@@ -231,8 +267,10 @@ pub fn string_to_rgb(input: &str) -> String {
     // Create a hasher
     let mut hasher = FnvHasher::default();
 
+    let salted = format!("abcd{}wxyz", input); // make our repo names have nice colors
+
     // Hash the input string
-    input.hash(&mut hasher);
+    salted.hash(&mut hasher);
     let hash = hasher.finish();
 
     // Extract RGB components from the hash

@@ -29,8 +29,8 @@ pub struct AsIssueFilter {
     pub labels: Vec<String>,
     pub milestone: Option<String>,
     pub issue_type: IssueType,
-    pub blocked_by_ids: Vec<RelatedIssue>,
-    pub related_ids: Vec<RelatedIssue>,
+    pub blocked_by: Vec<RelatedIssue>,
+    pub related_to: Vec<RelatedIssue>,
 }
 
 impl From<&TimeSpentTimelogsNodesIssue> for AsIssueFilter {
@@ -76,8 +76,8 @@ impl From<&TimeSpentTimelogsNodesIssue> for AsIssueFilter {
                 other => IssueType::Unhandled(format!("{:?}", other)),
             },
             // todo maybe - there isn't any use case for relationships between issues from time bookings
-            blocked_by_ids: vec![],
-            related_ids: vec![],
+            blocked_by: vec![],
+            related_to: vec![],
         }
     }
 }
@@ -107,8 +107,8 @@ impl From<&group_issues::IssueField> for AsIssueFilter {
             group_issues::IssueState::Other(s) => IssueState::Other(s.to_string()),
         };
 
-        let mut blocked_by_ids = vec![];
-        let mut related_ids = vec![];
+        let mut blocked_by = vec![];
+        let mut related_to = vec![];
 
         #[allow(deprecated)]
         let value = issue
@@ -121,13 +121,13 @@ impl From<&group_issues::IssueField> for AsIssueFilter {
             for m in map {
                 if let Some(item) = &m.work_item {
                     match m.link_type.as_str() {
-                        "is_blocked_by" => blocked_by_ids.push(RelatedIssue {
+                        "is_blocked_by" => blocked_by.push(RelatedIssue {
                             id: item.id.clone(),
                             title: item.title.clone(),
                         }),
                         // "blocks" => blocks_ids.push(item.id.clone()),
                         "blocks" => (),
-                        "relates_to" => related_ids.push(RelatedIssue {
+                        "relates_to" => related_to.push(RelatedIssue {
                             id: item.id.clone(),
                             title: item.title.clone(),
                         }),
@@ -154,8 +154,8 @@ impl From<&group_issues::IssueField> for AsIssueFilter {
                 group_issues::IssueType::TASK => IssueType::Task,
                 other => IssueType::Unhandled(format!("{:?}", other)),
             },
-            blocked_by_ids,
-            related_ids,
+            blocked_by,
+            related_to,
         }
     }
 }
@@ -185,8 +185,8 @@ impl From<&project_issues::IssueField> for AsIssueFilter {
             project_issues::IssueState::Other(s) => IssueState::Other(s.to_string()),
         };
 
-        let mut blocked_by_ids = vec![];
-        let mut related_ids = vec![];
+        let mut blocked_by = vec![];
+        let mut related_to = vec![];
 
         #[allow(deprecated)]
         let value = issue
@@ -199,13 +199,13 @@ impl From<&project_issues::IssueField> for AsIssueFilter {
             for m in map {
                 if let Some(item) = &m.work_item {
                     match m.link_type.as_str() {
-                        "is_blocked_by" => blocked_by_ids.push(RelatedIssue {
+                        "is_blocked_by" => blocked_by.push(RelatedIssue {
                             id: item.id.clone(),
                             title: item.title.clone(),
                         }),
                         // "blocks" => blocks_ids.push(item.id.clone()),
                         "blocks" => (),
-                        "relates_to" => related_ids.push(RelatedIssue {
+                        "relates_to" => related_to.push(RelatedIssue {
                             id: item.id.clone(),
                             title: item.title.clone(),
                         }),
@@ -232,8 +232,8 @@ impl From<&project_issues::IssueField> for AsIssueFilter {
                 project_issues::IssueType::TASK => IssueType::Task,
                 other => IssueType::Unhandled(format!("{:?}", other)),
             },
-            blocked_by_ids,
-            related_ids,
+            blocked_by,
+            related_to,
         }
     }
 }
