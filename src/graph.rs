@@ -74,12 +74,18 @@ digraph G {
         // quick&dirty
         let proj_url = &issue.url.split('/').take(5).collect::<String>();
         let color = string_to_rgb(proj_url);
+        let fontcolor = if hex_to_luminance(&color) < 128.0 {
+            "#FFFFFF"
+        } else {
+            "#000000"
+        };
 
         plantuml_text += &format!(
-            "  {} [label=\"{}\", fillcolor=\"{}\"];\n",
+            "  {} [label=\"{}\", fillcolor=\"{}\", fontcolor=\"{}\"];\n",
             issue.id.sanitize_id(),
             issue.title.sanitize_title(),
-            color
+            color,
+            fontcolor
         );
     }
 
@@ -204,6 +210,20 @@ pub fn string_to_rgb(input: &str) -> String {
     let b = ((hash >> 16) & 0xFF) as u8;
 
     format!("#{:02X}{:02X}{:02X}", r, g, b)
+}
+
+pub fn hex_to_luminance(hex: &str) -> f32 {
+    let (r, g, b) = hex_to_rgb(hex);
+
+    0.299 * r + 0.587 * g + 0.114 * b
+}
+
+fn hex_to_rgb(hex: &str) -> (f32, f32, f32) {
+    let hex = hex.trim_start_matches('#');
+    let r = u8::from_str_radix(&hex[0..2], 16).expect("Invalid hex color") as f32;
+    let g = u8::from_str_radix(&hex[2..4], 16).expect("Invalid hex color") as f32;
+    let b = u8::from_str_radix(&hex[4..6], 16).expect("Invalid hex color") as f32;
+    (r, g, b)
 }
 
 trait GraphvizEscape {
