@@ -12,12 +12,14 @@ use tokio::join;
 use crate::{
     adoc_aggregator::generate_adoc,
     gitlab_api_calls::add_missing_assignees_timebooking,
+    graph::generate_puml_graph,
     issues::{compare_print_issues, filter_times, fullpath_from_either, get_issues, issue_matches},
     time_bookings::{dedup_times, generate_csv, get_times, print_times, sort_times},
 };
 
 mod adoc_aggregator;
 mod gitlab_api_calls;
+mod graph;
 mod issues;
 mod time_bookings;
 mod types;
@@ -141,6 +143,11 @@ enum Mode {
         #[arg(short, long, env, id = "file.adoc")]
         export: Option<String>,
     },
+    /// Create a PlantUML graph for the (filtered) issues, including Related to/Blocked by/Children-of edges
+    IssueGraph {
+        #[arg(short, long, env, id = "file.plantuml")]
+        export: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -152,7 +159,6 @@ async fn main() -> Result<()> {
 
     dotenv().ok();
     let args = Args::parse();
-
     validate_args(&args)?;
 
     let client = build_client(&args.token);
@@ -283,6 +289,12 @@ async fn main() -> Result<()> {
             sort_times(&mut times);
             generate_csv(&times, export)?;
         }
+        Mode::IssueGraph { export } => {
+            eprintln!("Lade Issues...");
+            let issues = issues_fut.await?;
+
+            generate_puml_graph(&client, &args.gql_url, &issues, export).await?;
+        }
     }
 
     Ok(())
@@ -304,7 +316,9 @@ fn validate_args(args: &Args) -> Result<()> {
     }
 
     match args.mode {
-        Some(Mode::Adoc { export: None }) | Some(Mode::Csv { export: None }) => {
+        Some(Mode::Adoc { export: None })
+        | Some(Mode::Csv { export: None })
+        | Some(Mode::IssueGraph { export: None }) => {
             eprintln!("Warnung: Kein Export-Pfad angegeben, Ausgabe auf stdout\n");
         }
         _ => (),
