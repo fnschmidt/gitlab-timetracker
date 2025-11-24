@@ -11,6 +11,8 @@ use crate::time_spent::{IssueState, TimeSpentTimelogsNodes};
 use crate::{PathEither, types::AsIssueFilter};
 use crate::{PathEitherArg, Time};
 
+type WorkItemID = String;
+
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "schema.json",

@@ -1,0 +1,18 @@
+query GetWorkItemWithChildren($workItemId: WorkItemID!) {
+  workItem(id: $workItemId) {
+    id
+    iid
+    title
+    widgets {
+      __typename
+      ... on WorkItemWidgetHierarchy {
+        parent {
+          webUrl
+          id
+          iid
+          title
+        }
+      }
+    }
+  }
+}

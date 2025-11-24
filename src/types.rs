@@ -2,17 +2,29 @@ use chrono::{DateTime, Utc};
 
 use crate::{
     issues::{group_issues, project_issues},
-    time_spent::{IssueState, TimeSpentTimelogsNodesIssue},
+    time_spent::{self, IssueState, TimeSpentTimelogsNodesIssue},
 };
 
+#[derive(Debug, PartialEq)]
+pub enum IssueType {
+    Task,
+    Issue,
+    Unhandled(String),
+}
+
+#[derive(Debug)]
 pub struct AsIssueFilter {
     pub title: String,
     pub created_at: DateTime<Utc>,
     pub state: IssueState,
+    pub id: String,
     pub iid: i32,
     pub url: String,
     pub labels: Vec<String>,
     pub milestone: Option<String>,
+    pub issue_type: IssueType,
+    pub blocked_by_ids: Vec<String>,
+    pub related_ids: Vec<String>,
 }
 
 impl From<&TimeSpentTimelogsNodesIssue> for AsIssueFilter {
@@ -45,12 +57,21 @@ impl From<&TimeSpentTimelogsNodesIssue> for AsIssueFilter {
             created_at: issue.created_at,
             state,
             iid: issue.iid.parse().unwrap_or(-1),
+            id: issue.id.clone(),
             url: issue.web_url.clone(),
             labels,
             milestone: issue
                 .milestone
                 .as_ref()
                 .map(|milestone| milestone.title.clone()),
+            issue_type: match issue.type_.as_ref().unwrap() {
+                time_spent::IssueType::ISSUE => IssueType::Issue,
+                time_spent::IssueType::TASK => IssueType::Task,
+                other => IssueType::Unhandled(format!("{:?}", other)),
+            },
+            // todo maybe - there isn't any use case for relationships between issues from time bookings
+            blocked_by_ids: vec![],
+            related_ids: vec![],
         }
     }
 }
@@ -80,17 +101,49 @@ impl From<&group_issues::IssueField> for AsIssueFilter {
             group_issues::IssueState::Other(s) => IssueState::Other(s.to_string()),
         };
 
+        let mut blocked_by_ids = vec![];
+        let mut related_ids = vec![];
+
+        #[allow(deprecated)]
+        let value = issue
+            .linked_work_items
+            .as_ref()
+            .and_then(|linked| linked.nodes.as_ref())
+            .map(|opt_iter| opt_iter.iter().flatten());
+
+        if let Some(map) = value {
+            for m in map {
+                if let Some(item) = &m.work_item {
+                    match m.link_type.as_str() {
+                        "is_blocked_by" => blocked_by_ids.push(item.id.clone()),
+                        // "blocks" => blocks_ids.push(item.id.clone()),
+                        "blocks" => (),
+                        "relates_to" => related_ids.push(item.id.clone()),
+                        x => panic!("unknown linkedWorkItems type {x}"),
+                    }
+                }
+            }
+        }
+
         AsIssueFilter {
             title: issue.title.clone(),
             created_at: issue.created_at,
             state,
             iid: issue.iid.parse().unwrap_or(-1),
+            id: issue.id.clone(),
             url: issue.web_url.clone(),
             labels,
             milestone: issue
                 .milestone
                 .as_ref()
                 .map(|milestone| milestone.title.clone()),
+            issue_type: match issue.type_.as_ref().unwrap() {
+                group_issues::IssueType::ISSUE => IssueType::Issue,
+                group_issues::IssueType::TASK => IssueType::Task,
+                other => IssueType::Unhandled(format!("{:?}", other)),
+            },
+            blocked_by_ids,
+            related_ids,
         }
     }
 }
@@ -120,17 +173,49 @@ impl From<&project_issues::IssueField> for AsIssueFilter {
             project_issues::IssueState::Other(s) => IssueState::Other(s.to_string()),
         };
 
+        let mut blocked_by_ids = vec![];
+        let mut related_ids = vec![];
+
+        #[allow(deprecated)]
+        let value = issue
+            .linked_work_items
+            .as_ref()
+            .and_then(|linked| linked.nodes.as_ref())
+            .map(|opt_iter| opt_iter.iter().flatten());
+
+        if let Some(map) = value {
+            for m in map {
+                if let Some(item) = &m.work_item {
+                    match m.link_type.as_str() {
+                        "is_blocked_by" => blocked_by_ids.push(item.id.clone()),
+                        // "blocks" => blocks_ids.push(item.id.clone()),
+                        "blocks" => (),
+                        "relates_to" => related_ids.push(item.id.clone()),
+                        x => panic!("unknown linkedWorkItems type {x}"),
+                    }
+                }
+            }
+        }
+
         AsIssueFilter {
             title: issue.title.clone(),
             created_at: issue.created_at,
             state,
             iid: issue.iid.parse().unwrap_or(-1),
+            id: issue.id.clone(),
             url: issue.web_url.clone(),
             labels,
             milestone: issue
                 .milestone
                 .as_ref()
                 .map(|milestone| milestone.title.clone()),
+            issue_type: match issue.type_.as_ref().unwrap() {
+                project_issues::IssueType::ISSUE => IssueType::Issue,
+                project_issues::IssueType::TASK => IssueType::Task,
+                other => IssueType::Unhandled(format!("{:?}", other)),
+            },
+            blocked_by_ids,
+            related_ids,
         }
     }
 }

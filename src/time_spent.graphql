@@ -25,8 +25,10 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
         milestone {
           title
         }
+        id
         iid
         title
+        type
         timeEstimate
         totalTimeSpent
         author {

@@ -1,4 +1,13 @@
 fragment IssueField on Issue {
+  linkedWorkItems {
+    nodes {
+      linkType
+      workItem {
+        id
+        title
+      }
+    }
+  }
   state
   webUrl
   createdAt
@@ -10,9 +19,11 @@ fragment IssueField on Issue {
   milestone {
     title
   }
+  id
   iid
   title
   timeEstimate
+  type
 }
 
 query GroupIssues($fullPath: ID!, $after: String) {
