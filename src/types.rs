@@ -13,6 +13,12 @@ pub enum IssueType {
 }
 
 #[derive(Debug)]
+pub struct RelatedIssue {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug)]
 pub struct AsIssueFilter {
     pub title: String,
     pub created_at: DateTime<Utc>,
@@ -23,8 +29,8 @@ pub struct AsIssueFilter {
     pub labels: Vec<String>,
     pub milestone: Option<String>,
     pub issue_type: IssueType,
-    pub blocked_by_ids: Vec<String>,
-    pub related_ids: Vec<String>,
+    pub blocked_by_ids: Vec<RelatedIssue>,
+    pub related_ids: Vec<RelatedIssue>,
 }
 
 impl From<&TimeSpentTimelogsNodesIssue> for AsIssueFilter {
@@ -115,10 +121,16 @@ impl From<&group_issues::IssueField> for AsIssueFilter {
             for m in map {
                 if let Some(item) = &m.work_item {
                     match m.link_type.as_str() {
-                        "is_blocked_by" => blocked_by_ids.push(item.id.clone()),
+                        "is_blocked_by" => blocked_by_ids.push(RelatedIssue {
+                            id: item.id.clone(),
+                            title: item.title.clone(),
+                        }),
                         // "blocks" => blocks_ids.push(item.id.clone()),
                         "blocks" => (),
-                        "relates_to" => related_ids.push(item.id.clone()),
+                        "relates_to" => related_ids.push(RelatedIssue {
+                            id: item.id.clone(),
+                            title: item.title.clone(),
+                        }),
                         x => panic!("unknown linkedWorkItems type {x}"),
                     }
                 }
@@ -187,10 +199,16 @@ impl From<&project_issues::IssueField> for AsIssueFilter {
             for m in map {
                 if let Some(item) = &m.work_item {
                     match m.link_type.as_str() {
-                        "is_blocked_by" => blocked_by_ids.push(item.id.clone()),
+                        "is_blocked_by" => blocked_by_ids.push(RelatedIssue {
+                            id: item.id.clone(),
+                            title: item.title.clone(),
+                        }),
                         // "blocks" => blocks_ids.push(item.id.clone()),
                         "blocks" => (),
-                        "relates_to" => related_ids.push(item.id.clone()),
+                        "relates_to" => related_ids.push(RelatedIssue {
+                            id: item.id.clone(),
+                            title: item.title.clone(),
+                        }),
                         x => panic!("unknown linkedWorkItems type {x}"),
                     }
                 }

@@ -11,7 +11,7 @@ use futures::{StreamExt, TryStreamExt};
 use graphql_client::{GraphQLQuery, Response};
 use reqwest::Client;
 
-use crate::types::{AsIssueFilter, IssueType};
+use crate::types::{AsIssueFilter, IssueType, RelatedIssue};
 
 type WorkItemID = String;
 #[derive(GraphQLQuery)]
@@ -33,7 +33,7 @@ pub async fn generate_puml_graph(
         None => Box::new(io::stdout()),
     };
 
-    let mut child_to_parent: Vec<(String, (String, String))> = Vec::new();
+    let mut child_to_parent: Vec<(String, RelatedIssue)> = Vec::new();
 
     let tasks = issues
         .iter()
@@ -46,8 +46,7 @@ pub async fn generate_puml_graph(
             get_workitem_parent(client, gql_url, &task.id)
                 .await
                 .map(|parent_opt| {
-                    parent_opt
-                        .map(|(parent_id, parent_title)| (task.id.clone(), parent_id, parent_title))
+                    parent_opt.map(|parent| (task.id.clone(), parent.id, parent.title))
                 })
         })
         .buffer_unordered(4)
@@ -55,7 +54,13 @@ pub async fn generate_puml_graph(
         .await?;
 
     for (task_id, parent_id, parent_title) in parent_mappings.into_iter().flatten() {
-        child_to_parent.push((task_id, (parent_id.sanitize_id(), parent_title.clone())));
+        child_to_parent.push((
+            task_id,
+            RelatedIssue {
+                id: parent_id.sanitize_id(),
+                title: parent_title,
+            },
+        ));
     }
 
     let mut plantuml_text = r##"@startdot
@@ -69,33 +74,27 @@ digraph G {
 "##
     .to_string();
 
+    let mut existing_nodes = BTreeSet::new();
+
     // create issue nodes
     for issue in issues {
-        // quick&dirty
-        let proj_url = &issue.url.split('/').take(5).collect::<String>();
-        let color = string_to_rgb(proj_url);
-        let fontcolor = if hex_to_luminance(&color) < 128.0 {
-            "#FFFFFF"
-        } else {
-            "#000000"
-        };
+        existing_nodes.insert(issue.id.sanitize_id());
 
-        plantuml_text += &format!(
-            "  {} [label=\"{}\", fillcolor=\"{}\", fontcolor=\"{}\"];\n",
-            issue.id.sanitize_id(),
-            issue.title.sanitize_title(),
-            color,
-            fontcolor
-        );
+        let proj_url = &issue.url.split('/').take(5).collect::<String>();
+        create_graphviz_node(&issue.id, &issue.title, Some(proj_url), &mut plantuml_text);
     }
 
     plantuml_text += "\n";
 
     // draw child task relationships
     for (child, parent) in child_to_parent {
+        if existing_nodes.insert(parent.id.sanitize_id()) {
+            create_graphviz_node(&parent.id, &parent.title, None, &mut plantuml_text);
+        }
+
         plantuml_text += &format!(
             "  {} -> {} [label=\"Child of\", weight=10, dir=back];\n",
-            parent.0.sanitize_id(),
+            parent.id.sanitize_id(),
             child.sanitize_id()
         );
     }
@@ -109,30 +108,36 @@ digraph G {
     // draw related-to/blocked-by/blocks relationships
     for issue in issues {
         for blocked_by in &issue.blocked_by_ids {
+            if existing_nodes.insert(blocked_by.id.sanitize_id()) {
+                create_graphviz_node(&blocked_by.id, &blocked_by.title, None, &mut plantuml_text);
+            }
+
             plantuml_text += &format!(
                 "  {} -> {} [label=\"Blocks\", weight=10, dir=back];\n",
                 issue.id.sanitize_id(),
-                blocked_by.sanitize_id()
+                blocked_by.id.sanitize_id()
             );
         }
         // for blocked_by in issue.blocked_by_ids {
 
         // }
         for relates_to in &issue.related_ids {
+            if existing_nodes.insert(relates_to.id.sanitize_id()) {
+                create_graphviz_node(&relates_to.id, &relates_to.title, None, &mut plantuml_text);
+            }
+
             let issue_id_normalized = issue.id.sanitize_id();
-            let relates_to_normalized = relates_to.sanitize_id();
+            let relates_to_normalized = relates_to.id.sanitize_id();
 
             let canonical = canonical_pair(&issue_id_normalized, &relates_to_normalized);
 
             // check if canonical form was drawn once already
-            if !drawn_relationships.insert(canonical) {
-                continue;
+            if drawn_relationships.insert(canonical) {
+                plantuml_text += &format!(
+                    "  {} -> {} [label=\"Relates to\", weight=10, dir=none];\n",
+                    issue_id_normalized, relates_to_normalized
+                );
             }
-
-            plantuml_text += &format!(
-                "  {} -> {} [label=\"Relates to\", weight=10, dir=none];\n",
-                issue_id_normalized, relates_to_normalized
-            );
         }
     }
 
@@ -141,6 +146,28 @@ digraph G {
     writeln!(wtr, "{}", plantuml_text)?;
 
     Ok(())
+}
+
+fn create_graphviz_node(id: &str, title: &str, proj_url: Option<&str>, plantuml_text: &mut String) {
+    // quick&dirty
+    let color = match proj_url {
+        Some(purl) => &string_to_rgb(purl),
+        None => "#000000",
+    };
+
+    let fontcolor = if hex_to_luminance(color) < 128.0 {
+        "#FFFFFF"
+    } else {
+        "#000000"
+    };
+
+    *plantuml_text += &format!(
+        "  {} [label=\"{}\", fillcolor=\"{}\", fontcolor=\"{}\"];\n",
+        id.sanitize_id(),
+        title.sanitize_title(),
+        color,
+        fontcolor
+    );
 }
 
 // used so that issue A-B and B-A relations are the same and can be deduplicated
@@ -156,7 +183,7 @@ async fn get_workitem_parent(
     client: &Client,
     gql_url: &str,
     id: &str,
-) -> Result<Option<(String, String)>> {
+) -> Result<Option<RelatedIssue>> {
     let wi_variables = get_work_item_with_children::Variables {
         work_item_id: id.to_string(),
     };
@@ -189,7 +216,10 @@ async fn get_workitem_parent(
         if let Some(children_wi) = hierarchy
             && let Some(parent) = children_wi.parent.as_ref()
         {
-            return Ok(Some((parent.id.clone(), parent.title.clone())));
+            return Ok(Some(RelatedIssue {
+                id: parent.id.clone(),
+                title: parent.title.clone(),
+            }));
         }
     };
 
@@ -231,7 +261,7 @@ trait GraphvizEscape {
     fn sanitize_title(&self) -> String;
 }
 
-impl GraphvizEscape for String {
+impl GraphvizEscape for str {
     fn sanitize_id(&self) -> String {
         self.replace("gid://", "")
             .replace('/', "_")
