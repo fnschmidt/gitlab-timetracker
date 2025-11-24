@@ -65,10 +65,11 @@ pub async fn generate_puml_graph(
 
     let mut plantuml_text = r##"@startdot
 digraph G {
-  layout=twopi;
-  overlap=false;
+  layout=neato;
+  mode=ipsep;
+  overlap=prism;
   splines=true;
-  nodesep=0.6; ranksep=1.0;
+
   node [shape=box, style="rounded,filled"];
 
 "##
