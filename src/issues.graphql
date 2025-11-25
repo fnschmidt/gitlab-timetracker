@@ -5,6 +5,7 @@ fragment IssueField on Issue {
       workItem {
         id
         title
+        webUrl
       }
     }
   }

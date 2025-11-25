@@ -16,6 +16,7 @@ pub enum IssueType {
 pub struct RelatedIssue {
     pub id: String,
     pub title: String,
+    pub url: String,
 }
 
 #[derive(Debug)]
@@ -124,12 +125,14 @@ impl From<&group_issues::IssueField> for AsIssueFilter {
                         "is_blocked_by" => blocked_by.push(RelatedIssue {
                             id: item.id.clone(),
                             title: item.title.clone(),
+                            url: item.web_url.clone().unwrap_or_default(),
                         }),
                         // "blocks" => blocks_ids.push(item.id.clone()),
                         "blocks" => (),
                         "relates_to" => related_to.push(RelatedIssue {
                             id: item.id.clone(),
                             title: item.title.clone(),
+                            url: item.web_url.clone().unwrap_or_default(),
                         }),
                         x => panic!("unknown linkedWorkItems type {x}"),
                     }
@@ -202,12 +205,14 @@ impl From<&project_issues::IssueField> for AsIssueFilter {
                         "is_blocked_by" => blocked_by.push(RelatedIssue {
                             id: item.id.clone(),
                             title: item.title.clone(),
+                            url: item.web_url.clone().unwrap_or_default(),
                         }),
                         // "blocks" => blocks_ids.push(item.id.clone()),
                         "blocks" => (),
                         "relates_to" => related_to.push(RelatedIssue {
                             id: item.id.clone(),
                             title: item.title.clone(),
+                            url: item.web_url.clone().unwrap_or_default(),
                         }),
                         x => panic!("unknown linkedWorkItems type {x}"),
                     }
