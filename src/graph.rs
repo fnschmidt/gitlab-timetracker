@@ -47,20 +47,19 @@ pub async fn generate_puml_graph(
         .map(|task| async move {
             get_workitem_parent(client, gql_url, &task.id)
                 .await
-                .map(|parent_opt| {
-                    parent_opt.map(|parent| (task.id.clone(), parent.id, parent.title))
-                })
+                .map(|parent_opt| parent_opt.map(|parent| (task.id.clone(), parent)))
         })
         .buffer_unordered(4)
-        .try_collect::<Vec<Option<(String, String, String)>>>()
+        .try_collect::<Vec<Option<(String, RelatedIssue)>>>()
         .await?;
 
-    for (task_id, parent_id, parent_title) in parent_mappings.into_iter().flatten() {
+    for (task_id, parent) in parent_mappings.into_iter().flatten() {
         child_to_parent.push((
             task_id,
             RelatedIssue {
-                id: parent_id.sanitize_id(),
-                title: parent_title,
+                id: parent.id.sanitize_id(),
+                title: parent.title,
+                url: parent.url, // url: parent
             },
         ));
     }
@@ -95,7 +94,13 @@ digraph G {
             .unwrap();
 
         project_list.insert(proj_url.to_string());
-        create_graphviz_node(&issue.id, &issue.title, Some(proj_url), &mut plantuml_text);
+        create_graphviz_node(
+            &issue.id,
+            &issue.title,
+            Some(proj_url),
+            &issue.url,
+            &mut plantuml_text,
+        );
     }
 
     plantuml_text += "\n";
@@ -106,7 +111,13 @@ digraph G {
             // if the parent is not in the filter criteria (eg. filtering for Sprint 4, but parent is Sprint 3),
             // create a node and set the flag used in the legend
             project_unknown_present = true;
-            create_graphviz_node(&parent.id, &parent.title, None, &mut plantuml_text);
+            create_graphviz_node(
+                &parent.id,
+                &parent.title,
+                None,
+                &parent.url,
+                &mut plantuml_text,
+            );
         }
 
         plantuml_text += &format!(
@@ -127,7 +138,13 @@ digraph G {
         for blocked_by in &issue.blocked_by {
             if existing_nodes.insert(blocked_by.id.sanitize_id()) {
                 project_unknown_present = true;
-                create_graphviz_node(&blocked_by.id, &blocked_by.title, None, &mut plantuml_text);
+                create_graphviz_node(
+                    &blocked_by.id,
+                    &blocked_by.title,
+                    None,
+                    &blocked_by.url,
+                    &mut plantuml_text,
+                );
             }
 
             plantuml_text += &format!(
@@ -140,7 +157,13 @@ digraph G {
         for relates_to in &issue.related_to {
             if existing_nodes.insert(relates_to.id.sanitize_id()) {
                 project_unknown_present = true;
-                create_graphviz_node(&relates_to.id, &relates_to.title, None, &mut plantuml_text);
+                create_graphviz_node(
+                    &relates_to.id,
+                    &relates_to.title,
+                    None,
+                    &relates_to.url,
+                    &mut plantuml_text,
+                );
             }
 
             let issue_id_normalized = issue.id.sanitize_id();
@@ -160,23 +183,23 @@ digraph G {
 
     // draw legend (color to project name)
     if !project_list.is_empty() {
-        plantuml_text += r##"label=<
+        plantuml_text += r##"  label=<
     <TABLE BORDER="0" CELLBORDER="1" CELLPADDING="4" COLOR="#AAAAAA">
         <TR><TD COLSPAN="2"><B>Legende</B></TD></TR>"##;
         plantuml_text += "\n";
 
         if project_unknown_present {
-            plantuml_text += "<TR><TD WIDTH=\"14\" HEIGHT=\"14\" BGCOLOR=\"#000000\"></TD><TD>Projekt außerhalb des Filters</TD></TR>\n";
+            plantuml_text += "        <TR><TD WIDTH=\"14\" HEIGHT=\"14\" BGCOLOR=\"#000000\"></TD><TD>Projekt außerhalb des Filters</TD></TR>\n";
         }
 
         for p in project_list {
             plantuml_text += &format!(
-                "<TR><TD WIDTH=\"14\" HEIGHT=\"14\" BGCOLOR=\"{}\"></TD><TD>{}</TD></TR>\n",
+                "        <TR><TD WIDTH=\"14\" HEIGHT=\"14\" BGCOLOR=\"{}\"></TD><TD>{}</TD></TR>\n",
                 string_to_rgb(&p),
                 p
             );
         }
-        plantuml_text += "</TABLE>\n>;";
+        plantuml_text += "    </TABLE>\n  >;";
     }
 
     plantuml_text += "\n}\n@enddot";
@@ -185,7 +208,13 @@ digraph G {
     Ok(())
 }
 
-fn create_graphviz_node(id: &str, title: &str, proj_url: Option<&str>, plantuml_text: &mut String) {
+fn create_graphviz_node(
+    id: &str,
+    title: &str,
+    proj_url: Option<&str>,
+    issue_url: &str,
+    plantuml_text: &mut String,
+) {
     // quick&dirty
     let color = match proj_url {
         Some(purl) => &string_to_rgb(purl),
@@ -199,11 +228,12 @@ fn create_graphviz_node(id: &str, title: &str, proj_url: Option<&str>, plantuml_
     };
 
     *plantuml_text += &format!(
-        "  {} [label=\"{}\", fillcolor=\"{}\", fontcolor=\"{}\"];\n",
+        "  {} [label=\"{}\", fillcolor=\"{}\", fontcolor=\"{}\", URL=\"{}\", target=\"_blank\"];\n",
         id.sanitize_id(),
         title.sanitize_title(),
         color,
-        fontcolor
+        fontcolor,
+        issue_url
     );
 }
 
@@ -256,6 +286,7 @@ async fn get_workitem_parent(
             return Ok(Some(RelatedIssue {
                 id: parent.id.clone(),
                 title: parent.title.clone(),
+                url: parent.web_url.clone().unwrap_or_default(),
             }));
         }
     };
