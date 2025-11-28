@@ -106,13 +106,13 @@ fn issue_printer(
 
 pub async fn get_issues(
     client: &Client,
-    gql_url: &str,
+    instance: &str,
     fullpath: PathEither,
 ) -> Result<Vec<AsIssueFilter>> {
     let issues = if let Some(grp_path) = fullpath.group_id {
-        get_group_issues(client, gql_url, grp_path).await?
+        get_group_issues(client, instance, grp_path).await?
     } else if let Some(proj_path) = fullpath.project_id {
-        get_project_issues(client, gql_url, proj_path).await?
+        get_project_issues(client, instance, proj_path).await?
     } else {
         unreachable!()
     };
@@ -122,7 +122,7 @@ pub async fn get_issues(
 
 async fn get_group_issues(
     client: &Client,
-    gql_url: &str,
+    instance: &str,
     grp_path: String,
 ) -> Result<Vec<AsIssueFilter>> {
     let mut issues = Vec::new();
@@ -138,7 +138,7 @@ async fn get_group_issues(
 
         let request_body = GroupIssues::build_query(gi_variables);
         let response = client
-            .post(gql_url)
+            .post(format!("{instance}/api/graphql"))
             .json(&request_body)
             .send()
             .await?
@@ -169,7 +169,7 @@ async fn get_group_issues(
 
 async fn get_project_issues(
     client: &Client,
-    gql_url: &str,
+    instance: &str,
     proj_path: String,
 ) -> Result<Vec<AsIssueFilter>> {
     let mut issues = Vec::new();
@@ -185,7 +185,7 @@ async fn get_project_issues(
 
         let request_body = ProjectIssues::build_query(gi_variables);
         let response = client
-            .post(gql_url)
+            .post(format!("{instance}/api/graphql"))
             .json(&request_body)
             .send()
             .await?
@@ -216,11 +216,10 @@ async fn get_project_issues(
 
 pub async fn fullpath_from_either(
     client: &Client,
-    gql_url: &str,
+    instance: &str,
     path: PathEitherArg,
 ) -> Result<PathEither> {
-    // marvellous
-    let v4_url = gql_url.replace("graphql", "v4/");
+    let v4_url = format!("{instance}/api/v4/");
 
     #[derive(Deserialize)]
     struct ProjectPathExt {

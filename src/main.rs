@@ -8,6 +8,7 @@ use reqwest::{
     header::{self, HeaderMap, HeaderValue},
 };
 use tokio::join;
+use url::Url;
 
 use crate::{
     adoc_aggregator::generate_adoc,
@@ -63,12 +64,8 @@ struct Args {
     #[arg(long, env)]
     token: String,
     /// The Gitlab instance GraphQL URL
-    #[arg(
-        long,
-        env,
-        default_value = "https://gitlab.dit.htwk-leipzig.de/api/graphql"
-    )]
-    gql_url: String,
+    #[arg(long, env, default_value = "https://gitlab.dit.htwk-leipzig.de")]
+    instance: Url,
 
     #[clap(flatten)]
     path: PathEitherArg,
@@ -176,10 +173,15 @@ async fn main() -> Result<()> {
             .map(|gid| format!("gid://gitlab/Group/{}", gid)),
     };
 
-    let times_fut = get_times(&client, &args.gql_url, &gitlab_path, args.username.as_ref());
+    let times_fut = get_times(
+        &client,
+        args.instance.as_str(),
+        &gitlab_path,
+        args.username.as_ref(),
+    );
     let issues_fut = async {
-        let fullpath = fullpath_from_either(&client, &args.gql_url, args.path).await?;
-        get_issues(&client, &args.gql_url, fullpath)
+        let fullpath = fullpath_from_either(&client, args.instance.as_str(), args.path).await?;
+        get_issues(&client, args.instance.as_str(), fullpath)
             .await
             .map(|mut issues| {
                 issues.retain(|issue| {
@@ -259,6 +261,7 @@ async fn main() -> Result<()> {
             let booking_without_assignee_cases = print_times(&times, show_url);
             if fix_assignees {
                 add_missing_assignees_timebooking(
+                    args.instance.as_str(),
                     args.token.as_ref(),
                     &booking_without_assignee_cases,
                 )
@@ -291,9 +294,10 @@ async fn main() -> Result<()> {
         }
         Mode::IssueGraph { export } => {
             eprintln!("Lade Issues...");
-            let issues = issues_fut.await?;
+            let (times_res, issues_res) = join!(times_fut, issues_fut);
+            let (times, issues) = (times_res?, issues_res?);
 
-            generate_puml_graph(&client, &args.gql_url, &issues, export).await?;
+            generate_puml_graph(&client, args.instance.as_str(), &issues, &times, export).await?;
         }
     }
 

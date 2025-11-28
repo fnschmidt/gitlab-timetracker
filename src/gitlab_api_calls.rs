@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::time_spent::{TimeSpentTimelogsNodes, TimeSpentTimelogsNodesIssue};
 
 pub async fn add_missing_assignees_timebooking(
+    instance: &str,
     token: &str,
     booking_without_assignee_cases: &[&TimeSpentTimelogsNodes],
 ) -> Result<()> {
@@ -41,9 +42,12 @@ pub async fn add_missing_assignees_timebooking(
         booking_without_assignee_cases.len()
     );
 
-    let client = GitlabBuilder::new("gitlab.dit.htwk-leipzig.de", token)
-        .build_async()
-        .await?;
+    let client = GitlabBuilder::new(
+        instance.replace("https://", "").replace("http://", ""),
+        token,
+    )
+    .build_async()
+    .await?;
 
     for (i, (issue, missing_assignees)) in add_assignees_per_issue.iter().enumerate() {
         eprint!(

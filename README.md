@@ -31,7 +31,7 @@ times | Display a list of time entries | Default (can be omitted) | `--show-url`
 | Flag | Env | Description | Default/Notes |
 |------|-----|-------------|---------------|
 | `--token <TOKEN>` | `TOKEN` | Access token for the GitLab instance | Required for HTWK GitLab |
-| `--gql-url <GQL_URL>` | `GQL_URL` | GitLab GraphQL URL | `https://gitlab.dit.htwk-leipzig.de/api/graphql` |
+| `--instance <URL>` | `INSTANCE` | GitLab Instance URL | `https://gitlab.dit.htwk-leipzig.de` |
 | `-p, --project-id <PROJECT_ID>` | `PROJECT_ID` | Numerical project ID | Either project or group is required |
 | `-g, --group-id <GROUP_ID>` | `GROUP_ID` | Numerical group ID | Either project or group is required |
 | `-d, --deduplicate` | `DEDUPLICATE` | Sum up multiple entries from one person for the same issue | Only merges entries when the summary (optional description) matches. Affects Times/CSV/Adoc output; no effect on the issue list |

@@ -11,7 +11,11 @@ use futures::{StreamExt, TryStreamExt};
 use graphql_client::{GraphQLQuery, Response};
 use reqwest::Client;
 
-use crate::types::{AsIssueFilter, IssueType, RelatedIssue};
+use crate::{
+    time_bookings::secs_to_h_min,
+    time_spent::TimeSpentTimelogsNodes,
+    types::{AsIssueFilter, IssueType, RelatedIssue},
+};
 
 type WorkItemID = String;
 #[derive(GraphQLQuery)]
@@ -24,8 +28,9 @@ pub struct GetWorkItemWithChildren;
 
 pub async fn generate_puml_graph(
     client: &Client,
-    gql_url: &str,
+    instance: &str,
     issues: &[AsIssueFilter],
+    times: &[TimeSpentTimelogsNodes],
     export_path: Option<String>,
 ) -> Result<()> {
     let mut wtr: Box<dyn Write> = match export_path {
@@ -45,7 +50,7 @@ pub async fn generate_puml_graph(
 
     let parent_mappings = futures::stream::iter(tasks)
         .map(|task| async move {
-            get_workitem_parent(client, gql_url, &task.id)
+            get_workitem_parent(client, instance, &task.id)
                 .await
                 .map(|parent_opt| parent_opt.map(|parent| (task.id.clone(), parent)))
         })
@@ -99,6 +104,7 @@ digraph G {
             &issue.title,
             Some(proj_url),
             &issue.url,
+            times,
             &mut plantuml_text,
         );
     }
@@ -116,6 +122,7 @@ digraph G {
                 &parent.title,
                 None,
                 &parent.url,
+                times,
                 &mut plantuml_text,
             );
         }
@@ -143,6 +150,7 @@ digraph G {
                     &blocked_by.title,
                     None,
                     &blocked_by.url,
+                    times,
                     &mut plantuml_text,
                 );
             }
@@ -162,6 +170,7 @@ digraph G {
                     &relates_to.title,
                     None,
                     &relates_to.url,
+                    times,
                     &mut plantuml_text,
                 );
             }
@@ -213,9 +222,22 @@ fn create_graphviz_node(
     title: &str,
     proj_url: Option<&str>,
     issue_url: &str,
+    times: &[TimeSpentTimelogsNodes],
     plantuml_text: &mut String,
 ) {
-    // quick&dirty
+    let issue_time = times
+        .iter()
+        .filter(|t| t.issue.as_ref().is_some_and(|i| i.web_url == issue_url))
+        .fold(0, |acc, t| acc + t.time_spent);
+    // assert_eq!(
+    //     issue_time,
+    //     times
+    //         .iter()
+    //         .find(|t| t.issue.as_ref().is_some_and(|i|  i.web_url == issue_url))
+    //         .map(|t| t.issue.as_ref().unwrap().total_time_spent)
+    //         .unwrap_or_default()
+    // );
+
     let color = match proj_url {
         Some(purl) => &string_to_rgb(purl),
         None => "#000000",
@@ -228,9 +250,14 @@ fn create_graphviz_node(
     };
 
     *plantuml_text += &format!(
-        "  {} [label=\"{}\", fillcolor=\"{}\", fontcolor=\"{}\", URL=\"{}\", target=\"_blank\"];\n",
+        "  {} [label=\"{}{}\", fillcolor=\"{}\", fontcolor=\"{}\", URL=\"{}\", target=\"_blank\"];\n",
         id.sanitize_id(),
         title.sanitize_title(),
+        if issue_time > 0 {
+            format!("\\n({})", secs_to_h_min(issue_time).input)
+        } else {
+            "".to_string()
+        },
         color,
         fontcolor,
         issue_url
@@ -248,7 +275,7 @@ fn canonical_pair(a: &str, b: &str) -> (String, String) {
 
 async fn get_workitem_parent(
     client: &Client,
-    gql_url: &str,
+    instance: &str,
     id: &str,
 ) -> Result<Option<RelatedIssue>> {
     let wi_variables = get_work_item_with_children::Variables {
@@ -256,7 +283,7 @@ async fn get_workitem_parent(
     };
     let request_body = GetWorkItemWithChildren::build_query(wi_variables);
     let response = client
-        .post(gql_url)
+        .post(format!("{instance}/api/graphql"))
         .json(&request_body)
         .send()
         .await?
