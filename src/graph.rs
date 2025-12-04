@@ -12,6 +12,7 @@ use graphql_client::{GraphQLQuery, Response};
 use reqwest::Client;
 
 use crate::{
+    ExcludeRelation,
     time_bookings::secs_to_h_min,
     time_spent::TimeSpentTimelogsNodes,
     types::{AsIssueFilter, IssueType, RelatedIssue},
@@ -32,6 +33,7 @@ pub async fn generate_puml_graph(
     issues: &[AsIssueFilter],
     times: &[TimeSpentTimelogsNodes],
     export_path: Option<String>,
+    exclude_relations: &[ExcludeRelation],
 ) -> Result<()> {
     let mut wtr: Box<dyn Write> = match export_path {
         Some(path) => Box::new(File::create(path)?),
@@ -46,28 +48,30 @@ pub async fn generate_puml_graph(
         .iter()
         .filter(|issue| issue.issue_type == IssueType::Task);
 
-    eprintln!("Lade Task-Parents...");
+    if !exclude_relations.contains(&ExcludeRelation::Child) {
+        eprintln!("Lade Task-Parents...");
 
-    let parent_mappings = futures::stream::iter(tasks)
-        .map(|task| async move {
-            get_workitem_parent(client, instance, &task.id)
-                .await
-                .map(|parent_opt| parent_opt.map(|parent| (task.id.clone(), parent)))
-        })
-        .buffer_unordered(4)
-        .try_collect::<Vec<Option<(String, RelatedIssue)>>>()
-        .await?;
+        let parent_mappings = futures::stream::iter(tasks)
+            .map(|task| async move {
+                get_workitem_parent(client, instance, &task.id)
+                    .await
+                    .map(|parent_opt| parent_opt.map(|parent| (task.id.clone(), parent)))
+            })
+            .buffer_unordered(4)
+            .try_collect::<Vec<Option<(String, RelatedIssue)>>>()
+            .await?;
 
-    for (task_id, parent) in parent_mappings.into_iter().flatten() {
-        child_to_parent.push((
-            task_id,
-            RelatedIssue {
-                id: parent.id.sanitize_id(),
-                title: parent.title,
-                url: parent.url, // url: parent
-            },
-        ));
-    }
+        for (task_id, parent) in parent_mappings.into_iter().flatten() {
+            child_to_parent.push((
+                task_id,
+                RelatedIssue {
+                    id: parent.id.sanitize_id(),
+                    title: parent.title,
+                    url: parent.url, // url: parent
+                },
+            ));
+        }
+    };
 
     // draw plantuml header
     let mut plantuml_text = r##"@startdot
@@ -89,6 +93,19 @@ digraph G {
 
     // create issue nodes (for all issues directly in filter criteria)
     for issue in issues {
+        let children_times_sum = child_to_parent
+            .iter()
+            .filter(|c2p| c2p.1.id.sanitize_id() == issue.id.sanitize_id())
+            .map(|c2p| &c2p.0)
+            .map(|cid| {
+                times
+                    .iter()
+                    .find(|t| t.issue.as_ref().is_some_and(|i| i.id == *cid))
+                    .and_then(|t| t.issue.as_ref().map(|i| i.total_time_spent))
+                    .unwrap_or_default()
+            })
+            .sum::<i64>();
+
         existing_nodes.insert(issue.id.sanitize_id());
 
         let proj_url = &issue
@@ -105,6 +122,7 @@ digraph G {
             Some(proj_url),
             &issue.url,
             times,
+            children_times_sum,
             &mut plantuml_text,
         );
     }
@@ -123,6 +141,7 @@ digraph G {
                 None,
                 &parent.url,
                 times,
+                0,
                 &mut plantuml_text,
             );
         }
@@ -142,50 +161,56 @@ digraph G {
 
     // draw related-to/blocked-by/blocks relationships
     for issue in issues {
-        for blocked_by in &issue.blocked_by {
-            if existing_nodes.insert(blocked_by.id.sanitize_id()) {
-                project_unknown_present = true;
-                create_graphviz_node(
-                    &blocked_by.id,
-                    &blocked_by.title,
-                    None,
-                    &blocked_by.url,
-                    times,
-                    &mut plantuml_text,
+        if !exclude_relations.contains(&ExcludeRelation::Blocks) {
+            for blocked_by in &issue.blocked_by {
+                if existing_nodes.insert(blocked_by.id.sanitize_id()) {
+                    project_unknown_present = true;
+                    create_graphviz_node(
+                        &blocked_by.id,
+                        &blocked_by.title,
+                        None,
+                        &blocked_by.url,
+                        times,
+                        0,
+                        &mut plantuml_text,
+                    );
+                }
+
+                plantuml_text += &format!(
+                    "  {} -> {} [label=\"Blocks\", weight=10, dir=back];\n",
+                    issue.id.sanitize_id(),
+                    blocked_by.id.sanitize_id()
                 );
             }
-
-            plantuml_text += &format!(
-                "  {} -> {} [label=\"Blocks\", weight=10, dir=back];\n",
-                issue.id.sanitize_id(),
-                blocked_by.id.sanitize_id()
-            );
         }
 
-        for relates_to in &issue.related_to {
-            if existing_nodes.insert(relates_to.id.sanitize_id()) {
-                project_unknown_present = true;
-                create_graphviz_node(
-                    &relates_to.id,
-                    &relates_to.title,
-                    None,
-                    &relates_to.url,
-                    times,
-                    &mut plantuml_text,
-                );
-            }
+        if !exclude_relations.contains(&ExcludeRelation::Relates) {
+            for relates_to in &issue.related_to {
+                if existing_nodes.insert(relates_to.id.sanitize_id()) {
+                    project_unknown_present = true;
+                    create_graphviz_node(
+                        &relates_to.id,
+                        &relates_to.title,
+                        None,
+                        &relates_to.url,
+                        times,
+                        0,
+                        &mut plantuml_text,
+                    );
+                }
 
-            let issue_id_normalized = issue.id.sanitize_id();
-            let relates_to_normalized = relates_to.id.sanitize_id();
+                let issue_id_normalized = issue.id.sanitize_id();
+                let relates_to_normalized = relates_to.id.sanitize_id();
 
-            let canonical = canonical_pair(&issue_id_normalized, &relates_to_normalized);
+                let canonical = canonical_pair(&issue_id_normalized, &relates_to_normalized);
 
-            // check if canonical form was drawn once already
-            if drawn_relationships.insert(canonical) {
-                plantuml_text += &format!(
-                    "  {} -> {} [label=\"Relates to\", weight=10, dir=none];\n",
-                    issue_id_normalized, relates_to_normalized
-                );
+                // check if canonical form was drawn once already
+                if drawn_relationships.insert(canonical) {
+                    plantuml_text += &format!(
+                        "  {} -> {} [label=\"Relates to\", weight=10, dir=none];\n",
+                        issue_id_normalized, relates_to_normalized
+                    );
+                }
             }
         }
     }
@@ -223,6 +248,7 @@ fn create_graphviz_node(
     proj_url: Option<&str>,
     issue_url: &str,
     times: &[TimeSpentTimelogsNodes],
+    children_time_sum: i64,
     plantuml_text: &mut String,
 ) {
     let issue_time = times
@@ -250,11 +276,19 @@ fn create_graphviz_node(
     };
 
     *plantuml_text += &format!(
-        "  {} [label=\"{}{}\", fillcolor=\"{}\", fontcolor=\"{}\", URL=\"{}\", target=\"_blank\"];\n",
+        "  {} [label=\"{}{}{}\", fillcolor=\"{}\", fontcolor=\"{}\", URL=\"{}\", target=\"_blank\"];\n",
         id.sanitize_id(),
         title.sanitize_title(),
         if issue_time > 0 {
             format!("\\n({})", secs_to_h_min(issue_time).input)
+        } else {
+            "".to_string()
+        },
+        if children_time_sum > 0 {
+            format!(
+                "\\n(Plus Children: {})",
+                secs_to_h_min(issue_time + children_time_sum).input
+            )
         } else {
             "".to_string()
         },

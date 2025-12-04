@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use dotenvy::dotenv;
 use graphql_client::GraphQLQuery;
 use reqwest::{
@@ -29,6 +29,13 @@ type ProjectID = String;
 type GroupID = String;
 type Time = DateTime<Utc>;
 type UserID = String;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+enum ExcludeRelation {
+    Relates,
+    Child,
+    Blocks,
+}
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -144,6 +151,9 @@ enum Mode {
     IssueGraph {
         #[arg(short, long, env, id = "file.plantuml")]
         export: Option<String>,
+        /// Exclude specific edge types from the graph. Can be passed multiple times.
+        #[arg(long, env, help_heading = "Filter Options")]
+        exclude: Vec<ExcludeRelation>,
     },
 }
 
@@ -292,12 +302,20 @@ async fn main() -> Result<()> {
             sort_times(&mut times);
             generate_csv(&times, export)?;
         }
-        Mode::IssueGraph { export } => {
+        Mode::IssueGraph { export, exclude } => {
             eprintln!("Lade Issues...");
             let (times_res, issues_res) = join!(times_fut, issues_fut);
             let (times, issues) = (times_res?, issues_res?);
 
-            generate_puml_graph(&client, args.instance.as_str(), &issues, &times, export).await?;
+            generate_puml_graph(
+                &client,
+                args.instance.as_str(),
+                &issues,
+                &times,
+                export,
+                &exclude,
+            )
+            .await?;
         }
     }
 
@@ -322,7 +340,7 @@ fn validate_args(args: &Args) -> Result<()> {
     match args.mode {
         Some(Mode::Adoc { export: None })
         | Some(Mode::Csv { export: None })
-        | Some(Mode::IssueGraph { export: None }) => {
+        | Some(Mode::IssueGraph { export: None, .. }) => {
             eprintln!("Warnung: Kein Export-Pfad angegeben, Ausgabe auf stdout\n");
         }
         _ => (),
