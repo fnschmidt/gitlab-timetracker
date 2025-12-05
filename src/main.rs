@@ -37,6 +37,7 @@ enum ExcludeRelation {
     Blocks,
 }
 
+type WorkItemID = String;
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "schema.json",
