@@ -24,6 +24,7 @@
 times | Display a list of time entries | Default (can be omitted) | `--show-url`: show the issue URL for each entry (default `true`)<br>`--fix-assignees`: Add missing assignees where a non-assigned person booked time (Token must have `api` permissions) |
 | csv | Export time entries as CSV | Same data and filter support as `times` | `-e`/`--export <file.csv>` Optional. If not specified, output will be written to stdout
 | adoc | Export time entries in AsciiDoctor format | Same data and filter support as `times` | `-e`/`--export <file.adoc>` Optional. If not specified, output will be written to stdout 
+| issue-graph | Generate a PlantUML (graphviz) graph for the issue selection, including child-of/blocks/relates relations and total time booked per node | Respects issues filters (eg. `--milestone`), but the total time per issue cannot be filtered (≙ is always total time) | `-e`/`--export <file.adoc>` Optional. If not specified, output will be written to stdout<br>`--exclude [relates, child, blocks]`: do not draw these edges in the graph. Does not affect which issue nodes are displayed. Can be passed multiple times
 | issues | Display a list of issues with or without time entries | Use this to find issues where tracking time was forgotten
 
 ## Global Options
