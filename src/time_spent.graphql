@@ -13,6 +13,16 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
         iid
       }
       issue {
+        linkedWorkItems {
+          nodes {
+            linkType
+            workItem {
+              id
+              title
+              webUrl
+            }
+          }
+        }
         state
         webUrl
         createdAt
@@ -25,8 +35,10 @@ query TimeSpent($username: String, $projectId: ProjectID, $groupId: GroupID, $af
         milestone {
           title
         }
+        id
         iid
         title
+        type
         timeEstimate
         totalTimeSpent
         author {

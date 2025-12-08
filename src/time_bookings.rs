@@ -49,7 +49,7 @@ struct CsvRow {
 
 pub async fn get_times(
     client: &Client,
-    gql_url: &str,
+    instance: &str,
     path: &PathEither,
     username: Option<&String>,
 ) -> Result<Vec<TimeSpentTimelogsNodes>> {
@@ -74,7 +74,7 @@ pub async fn get_times(
         let request_body = TimeSpent::build_query(ts_variables);
 
         let res = client
-            .post(gql_url)
+            .post(format!("{instance}/api/graphql"))
             .json(&request_body)
             .send()
             .await?

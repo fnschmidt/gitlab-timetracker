@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use dotenvy::dotenv;
 use graphql_client::GraphQLQuery;
 use reqwest::{
@@ -8,16 +8,19 @@ use reqwest::{
     header::{self, HeaderMap, HeaderValue},
 };
 use tokio::join;
+use url::Url;
 
 use crate::{
     adoc_aggregator::generate_adoc,
     gitlab_api_calls::add_missing_assignees_timebooking,
+    graph::generate_puml_graph,
     issues::{compare_print_issues, filter_times, fullpath_from_either, get_issues, issue_matches},
     time_bookings::{dedup_times, generate_csv, get_times, print_times, sort_times},
 };
 
 mod adoc_aggregator;
 mod gitlab_api_calls;
+mod graph;
 mod issues;
 mod time_bookings;
 mod types;
@@ -27,6 +30,14 @@ type GroupID = String;
 type Time = DateTime<Utc>;
 type UserID = String;
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+enum ExcludeRelation {
+    Relates,
+    Child,
+    Blocks,
+}
+
+type WorkItemID = String;
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "schema.json",
@@ -61,12 +72,8 @@ struct Args {
     #[arg(long, env)]
     token: String,
     /// The Gitlab instance GraphQL URL
-    #[arg(
-        long,
-        env,
-        default_value = "https://gitlab.dit.htwk-leipzig.de/api/graphql"
-    )]
-    gql_url: String,
+    #[arg(long, env, default_value = "https://gitlab.dit.htwk-leipzig.de")]
+    instance: Url,
 
     #[clap(flatten)]
     path: PathEitherArg,
@@ -141,6 +148,14 @@ enum Mode {
         #[arg(short, long, env, id = "file.adoc")]
         export: Option<String>,
     },
+    /// Create a PlantUML graph for the (filtered) issues, including Related to/Blocked by/Children-of edges
+    IssueGraph {
+        #[arg(short, long, env, id = "file.plantuml")]
+        export: Option<String>,
+        /// Exclude specific edge types from the graph. Can be passed multiple times.
+        #[arg(long, env, help_heading = "Filter Options")]
+        exclude: Vec<ExcludeRelation>,
+    },
 }
 
 #[tokio::main]
@@ -152,7 +167,6 @@ async fn main() -> Result<()> {
 
     dotenv().ok();
     let args = Args::parse();
-
     validate_args(&args)?;
 
     let client = build_client(&args.token);
@@ -170,10 +184,15 @@ async fn main() -> Result<()> {
             .map(|gid| format!("gid://gitlab/Group/{}", gid)),
     };
 
-    let times_fut = get_times(&client, &args.gql_url, &gitlab_path, args.username.as_ref());
+    let times_fut = get_times(
+        &client,
+        args.instance.as_str(),
+        &gitlab_path,
+        args.username.as_ref(),
+    );
     let issues_fut = async {
-        let fullpath = fullpath_from_either(&client, &args.gql_url, args.path).await?;
-        get_issues(&client, &args.gql_url, fullpath)
+        let fullpath = fullpath_from_either(&client, args.instance.as_str(), args.path).await?;
+        get_issues(&client, args.instance.as_str(), fullpath)
             .await
             .map(|mut issues| {
                 issues.retain(|issue| {
@@ -253,6 +272,7 @@ async fn main() -> Result<()> {
             let booking_without_assignee_cases = print_times(&times, show_url);
             if fix_assignees {
                 add_missing_assignees_timebooking(
+                    args.instance.as_str(),
                     args.token.as_ref(),
                     &booking_without_assignee_cases,
                 )
@@ -283,6 +303,21 @@ async fn main() -> Result<()> {
             sort_times(&mut times);
             generate_csv(&times, export)?;
         }
+        Mode::IssueGraph { export, exclude } => {
+            eprintln!("Lade Issues...");
+            let (times_res, issues_res) = join!(times_fut, issues_fut);
+            let (times, issues) = (times_res?, issues_res?);
+
+            generate_puml_graph(
+                &client,
+                args.instance.as_str(),
+                &issues,
+                &times,
+                export,
+                &exclude,
+            )
+            .await?;
+        }
     }
 
     Ok(())
@@ -304,7 +339,9 @@ fn validate_args(args: &Args) -> Result<()> {
     }
 
     match args.mode {
-        Some(Mode::Adoc { export: None }) | Some(Mode::Csv { export: None }) => {
+        Some(Mode::Adoc { export: None })
+        | Some(Mode::Csv { export: None })
+        | Some(Mode::IssueGraph { export: None, .. }) => {
             eprintln!("Warnung: Kein Export-Pfad angegeben, Ausgabe auf stdout\n");
         }
         _ => (),
